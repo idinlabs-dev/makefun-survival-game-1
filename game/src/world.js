@@ -3,7 +3,7 @@
 // fixed autopilot and get the same frame every time.
 import {
   CAMPFIRE, COSTS, CYCLE_LEN, DAY_LEN, ITEMS, NIGHT_LEN, PLAYER,
-  STEP, TREE, WIN_NIGHT, WISP,
+  TREE, WIN_NIGHT, WISP,
 } from './config.js';
 import { randomInt, randomRange } from './random.js';
 

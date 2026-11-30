@@ -3,7 +3,7 @@
 // day/night clock, and a 5-slot inventory. All canvas text is >= 16 px.
 import {
   CAMPFIRE, CYCLE_LEN, DAY_LEN, FIELD, FONT, ITEM_ORDER, ITEMS, MIN_TEXT,
-  NIGHT_LEN, PALETTE, PLAYER, TREE,
+  PALETTE, TREE,
 } from './config.js';
 
 export const SCREEN_TITLE = 'title';
@@ -85,7 +85,6 @@ export function createRenderer(canvas) {
     ctx.fillRect(0, 300, FIELD.width, 6);
     // Grass tufts
     ctx.fillStyle = mix(PALETTE.grassDay, '#3D4A6B', nightT);
-    const rng = world.state.random;
     // Deterministic tufts from a fixed seed walk (no Math.random).
     let s = 12345;
     const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
@@ -96,7 +95,6 @@ export function createRenderer(canvas) {
       ctx.fillRect(x + 3, y - 5, 3, 6);
       ctx.fillRect(x + 9, y - 4, 3, 5);
     }
-    void rng;
     // Sun / moon
     if (nightT < 0.7) {
       ctx.fillStyle = '#FFF3C4';
@@ -287,6 +285,8 @@ export function createRenderer(canvas) {
     ctx.fillRect(f.x + 18, f.y - 22, 6, 28);
   }
 
+  const WISP_R = 15;
+
   function drawWisp(w) {
     const bob = Math.sin(w.wob) * 3;
     ctx.fillStyle = 'rgba(42, 33, 64, 0.92)';
@@ -316,8 +316,6 @@ export function createRenderer(canvas) {
     ctx.fillText('Shadewisp', w.x, w.y + 30 + bob);
     ctx.textAlign = 'left';
   }
-
-  const WISP_R = 15;
 
   function drawPlayer(world) {
     const p = world.state.player;

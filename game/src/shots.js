@@ -2,7 +2,7 @@
 // steers it with a fixed-step autopilot for a fixed number of steps, then
 // sets the exact HUD/inventory/toast values the concept asks for, paints
 // twice and sets window.__shotReady. Same seed => same frame.
-import { CAMPFIRE, CYCLE_LEN, DAY_LEN, NIGHT_LEN, STEP, TREE } from './config.js';
+import { CAMPFIRE, CYCLE_LEN, DAY_LEN, STEP, TREE } from './config.js';
 import { SCREEN_PLAY } from './render.js';
 
 const GATHER_SECONDS = 10;
