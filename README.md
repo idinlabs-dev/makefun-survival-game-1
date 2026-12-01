@@ -1,79 +1,48 @@
-[![make.fun · best-survival-game-20261130-2200](https://make.fun/badge/best-survival-game-20261130-2200.svg)](https://make.fun/bounty/best-survival-game-20261130-2200)
-[![rank](https://make.fun/badge/best-survival-game-20261130-2200/idinlabs-dev/makefun-survival-game-1/rank.svg)](https://make.fun/bounty/best-survival-game-20261130-2200)
-[![reward](https://make.fun/badge/best-survival-game-20261130-2200/idinlabs-dev/makefun-survival-game-1/reward.svg)](https://make.fun/bounty/best-survival-game-20261130-2200)
-
 # LUMENBARK — Penjaga Cahaya Terakhir
 
-You are Rook, the last keeper of a giant glowing tree (the Lumenbark) in
-the middle of a dead forest. By day you chop dead wood, gather glowing
-resin and mushrooms, and build torches and fences. By night the dark fog
-rolls in and Shadewisps creep out of the trees to snuff the tree's light.
-If the tree's light goes out, you lose.
+![make.fun](https://make.fun/badge/best-survival-game-20261130-2200.svg)
+[![rank](https://make.fun/badge/best-survival-game-20261130-2200/idinlabs-dev/makefun-survival-game-1/rank.svg)](https://make.fun/c/best-survival-game-20261130-2200)
+[![reward](https://make.fun/badge/best-survival-game-20261130-2200/idinlabs-dev/makefun-survival-game-1/reward.svg)](https://make.fun/c/best-survival-game-20261130-2200)
 
-The game boots straight into a full, live forest — Rook by the glowing
-tree, dead wood to chop, resin trees, mushrooms, and a burning campfire.
-Nothing ever boots empty.
+A survival game for the [make.fun best survival game bounty](https://make.fun/c/best-survival-game-20261130-2200). You are Rook, keeper of the last glowing tree in a dead forest. By day you gather wood, resin and mushrooms, build torches and fences, and cook at the campfire. By night the Shadewisps creep out of the dark to put the tree's light out — swing your lantern to banish them, and keep the light alive for three nights.
 
-## How to play
-
-| Action | Key / Mouse |
-|---|---|
-| Move | WASD / arrow keys |
-| Gather / chop / feed the campfire | E |
-| Build a Torch (3 Wood + 2 Resin) | 1 |
-| Build a Wooden Fence (4 Wood) | 2 |
-| Cook a Mushroom at the campfire | F |
-| Eat (roasted mushroom first, then raw) | Q |
-| Swing the Torch at a Shadewisp | Click |
-| Pause | P or Esc |
-| Mute | M |
-| Start / restart | Space or Enter |
-
-A Torch's circle of light repels Shadewisps — one caught in the light
-long enough dissolves into resin. A Shadewisp that touches you costs
-Health; one that reaches the tree drains the tree's light. Hunger drains
-all the time; eat, or starve and lose Health. Cook a mushroom at the
-campfire and it fills Hunger far more than raw. Survive until the dawn
-of the third night to win: **Fajar Menang — the Lumenbark's light holds.**
-
-One full day/night cycle is 105 seconds (60 s day, 45 s night). Each
-night spawns two more Shadewisps than the last, and they get faster the
-deeper the night goes.
-
-## How to run
+## Play
 
 ```sh
 node serve.ts
 # open http://localhost:8080
 ```
 
-No build step, no network, no external assets — plain Canvas 2D +
-procedural Web Audio, ES modules only, everything drawn in code.
+- **WASD / arrows** — move
+- **E** — gather (chop wood, collect resin, pick mushrooms)
+- **1** — craft an Obor, a torch of safe light (3 Kayu + 2 Resin)
+- **2** — build a Pagar Kayu, a fence the wisps chew on (4 Kayu)
+- **F** — cook a Jamur at the campfire into Jamur Panggang
+- **3 / 4** — eat a Jamur (+15 Hunger) / a Jamur Panggang (+40 Hunger)
+- **Click** — swing the lantern and banish wisps in reach
+- **Enter** — start · **R** — restart after a win or a loss
+
+Survive three nights to win. Lose if your health reaches zero — or if the tree's light goes out.
 
 ## Screenshots
 
-```sh
-node tools/capture-shots.mjs
-```
+The four screenshots in `screenshots/` are deterministic renders of the
+game itself, taken with `node tools/capture-shots.mjs` (run it twice —
+the bytes come back identical). Each one stages a real moment: gathering
+by day, building by day, the threat at night, and surviving the night.
 
-- `1-day-gather.jpg` — day gathering: Rook chopping dead wood, Health
-  full, Hunger 80%, inventory Wood x5, Resin x3, Mushroom x2.
-- `2-day-build.jpg` — day building: Rook just placed a Torch beside a
-  Wooden Fence, Wood 8→5, "+1 Obor Dibangun".
-- `3-night-threat.jpg` — night threat: dark screen, orange torch light,
-  3 Shadewisps creeping from the left, Health 65%, Hunger 40%.
-- `4-night-survive.jpg` — night survive: Rook swinging the Torch at a
-  Shadewisp, yellow light sparks, campfire burning, "Malam 2 —
-  Bertahanlah sampai fajar!".
+## Layout
 
-## The forest
+- `game/` — the game, plain static files: `index.html` and ES modules
+  under `game/src/` (`config`, `random`, `world`, `input`, `render`,
+  `shots`, `main`). No build step, no network requests.
+- `main.ts` — hands the game in: copies `game/` and `screenshots/` to
+  `/output` and writes `dossier.json` with the kit's `buildDossier`.
+- `serve.ts` — a tiny static server for local play.
+- `tools/capture-shots.mjs` — drives a headless Chrome over DevTools
+  to take the screenshots from `shots.json`.
+- `vendor/makefun-game.ts` — the kit's copy, unchanged.
 
-- **The Lumenbark** — the giant glowing tree in the middle. Its light
-  meter is on the HUD; if it hits zero, the forest goes dark for good.
-- **Dead wood** — chop it (E, three hits) for Wood. **Resin trees** —
-  glowing sap, three per tree, regrows. **Mushrooms** — food, raw or
-  roasted at the campfire.
-- **Torches and fences** — torches push the dark back; fences mark the
-  ground you hold. Torches burn for 75 seconds, then go out.
-- **Shadewisps** — shadow smoke with white eyes. They creep, they
-  wobble, they hate the light. Banish one and it leaves resin behind.
+## License
+
+MIT — see `LICENSE`.
