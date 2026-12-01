@@ -1,10 +1,14 @@
-// A small seeded random number generator (mulberry32): the same seed gives
-// the same game, which is what makes the screenshot scenes repeatable. All
-// randomness in the game flows through this function — Math.random is never
-// used anywhere in the game code.
-export function createRandom(seed) {
-  let a = seed | 0;
-  return function random() {
+// Seeded randomness for LUMENBARK.
+//
+// One tiny generator (mulberry32) does all of it: node placement, wisp
+// spawn points, the drift of the fog. The seed comes from the URL
+// (?seed=) so a screenshot run is the same world every time, and a
+// normal playthrough just picks a seed of its own.
+
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a |= 0;
     a = (a + 0x6d2b79f5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
@@ -12,12 +16,26 @@ export function createRandom(seed) {
   };
 }
 
-/** Seeded integer in [0, n): the only way game code picks a random index. */
-export function randomInt(random, n) {
-  return Math.floor(random() * n);
-}
-
-/** Seeded float in [min, max). */
-export function randomRange(random, min, max) {
-  return min + random() * (max - min);
+// A small helper object so the world code reads like plain language.
+export function makeRng(seed) {
+  const next = mulberry32(seed);
+  return {
+    next,
+    // A float in [min, max).
+    range(min, max) {
+      return min + next() * (max - min);
+    },
+    // A whole number in [min, max] (both ends included).
+    int(min, max) {
+      return min + Math.floor(next() * (max - min + 1));
+    },
+    // One item out of a list.
+    pick(list) {
+      return list[Math.floor(next() * list.length)];
+    },
+    // True with the given probability.
+    chance(p) {
+      return next() < p;
+    },
+  };
 }

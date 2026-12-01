@@ -1,86 +1,90 @@
-// Keyboard + mouse input for LUMENBARK. Movement is held state; the
-// action keys are edge-triggered — main.js consumes them once per press.
-import { FIELD } from './config.js';
+// Keyboard and mouse for LUMENBARK.
+//
+// This is the only file that touches the DOM's events. It turns key
+// presses and clicks into the plain input object world.js consumes, so
+// the simulation never knows a browser exists. Pressed flags are edges:
+// they fire once per keypress and the game loop clears them after a step.
 
-export const ACTION_CONFIRM = 'confirm';
-export const ACTION_PAUSE = 'pause';
-export const ACTION_MUTE = 'mute';
-export const ACTION_INTERACT = 'interact';
-export const ACTION_TORCH = 'torch';
-export const ACTION_FENCE = 'fence';
-export const ACTION_COOK = 'cook';
-export const ACTION_EAT = 'eat';
-
-const KEYMAP = {
-  KeyW: 'up', ArrowUp: 'up',
-  KeyS: 'down', ArrowDown: 'down',
-  KeyA: 'left', ArrowLeft: 'left',
-  KeyD: 'right', ArrowRight: 'right',
-  KeyE: ACTION_INTERACT,
-  Digit1: ACTION_TORCH,
-  Digit2: ACTION_FENCE,
-  KeyF: ACTION_COOK,
-  KeyQ: ACTION_EAT,
-  Space: ACTION_CONFIRM,
-  Enter: ACTION_CONFIRM,
-  KeyP: ACTION_PAUSE,
-  Escape: ACTION_PAUSE,
-  KeyM: ACTION_MUTE,
+const KEY_BINDINGS = {
+  KeyW: 'up',
+  ArrowUp: 'up',
+  KeyS: 'down',
+  ArrowDown: 'down',
+  KeyA: 'left',
+  ArrowLeft: 'left',
+  KeyD: 'right',
+  ArrowRight: 'right',
+  KeyE: 'gather',
+  Digit1: 'craftTorch',
+  Digit2: 'buildFence',
+  KeyF: 'cook',
+  Digit3: 'eatMushroom',
+  Digit4: 'eatRoast',
+  Enter: 'start',
+  KeyR: 'restart',
 };
 
-export function createInput(canvas, onSwing) {
-  const held = { up: false, down: false, left: false, right: false };
-  const pressed = new Set();
-  let mouse = { x: FIELD.width / 2, y: FIELD.height / 2 };
+export class Input {
+  constructor(canvas) {
+    this.held = new Set();
+    this.pressed = new Set();
+    this.mouseX = 0;
+    this.mouseY = 0;
+    this.mouseClicked = false;
+    this.canvas = canvas;
 
-  function key(e, down) {
-    const action = KEYMAP[e.code];
-    if (!action) return;
-    e.preventDefault();
-    if (action === 'up' || action === 'down' || action === 'left' || action === 'right') {
-      held[action] = down;
-      return;
-    }
-    if (down && !e.repeat) pressed.add(action);
+    window.addEventListener('keydown', (event) => {
+      const action = KEY_BINDINGS[event.code];
+      if (!action) return;
+      event.preventDefault();
+      if (!event.repeat) this.pressed.add(action);
+      this.held.add(action);
+    });
+    window.addEventListener('keyup', (event) => {
+      const action = KEY_BINDINGS[event.code];
+      if (action) this.held.delete(action);
+    });
+    canvas.addEventListener('mousemove', (event) => {
+      const rect = canvas.getBoundingClientRect();
+      this.mouseX = ((event.clientX - rect.left) / rect.width) * canvas.width;
+      this.mouseY = ((event.clientY - rect.top) / rect.height) * canvas.height;
+    });
+    canvas.addEventListener('mousedown', (event) => {
+      const rect = canvas.getBoundingClientRect();
+      this.mouseX = ((event.clientX - rect.left) / rect.width) * canvas.width;
+      this.mouseY = ((event.clientY - rect.top) / rect.height) * canvas.height;
+      this.mouseClicked = true;
+      event.preventDefault();
+    });
+    // Losing the window must never leave a key stuck down.
+    window.addEventListener('blur', () => {
+      this.held.clear();
+    });
   }
 
-  window.addEventListener('keydown', (e) => key(e, true));
-  window.addEventListener('keyup', (e) => key(e, false));
-  canvas.addEventListener('mousemove', (e) => {
-    const rect = canvas.getBoundingClientRect();
-    mouse = {
-      x: (e.clientX - rect.left) * (FIELD.width / rect.width),
-      y: (e.clientY - rect.top) * (FIELD.height / rect.height),
+  // Build this frame's input, then clear the edges so a press fires once.
+  frame() {
+    const moveX =
+      (this.held.has('right') ? 1 : 0) - (this.held.has('left') ? 1 : 0);
+    const moveY =
+      (this.held.has('down') ? 1 : 0) - (this.held.has('up') ? 1 : 0);
+    const input = {
+      moveX,
+      moveY,
+      gather: this.pressed.has('gather'),
+      craftTorch: this.pressed.has('craftTorch'),
+      buildFence: this.pressed.has('buildFence'),
+      cook: this.pressed.has('cook'),
+      eatMushroom: this.pressed.has('eatMushroom'),
+      eatRoast: this.pressed.has('eatRoast'),
+      swing: this.mouseClicked,
+      swingX: this.mouseX,
+      swingY: this.mouseY,
+      start: this.pressed.has('start'),
+      restart: this.pressed.has('restart'),
     };
-  });
-  canvas.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    const rect = canvas.getBoundingClientRect();
-    mouse = {
-      x: (e.clientX - rect.left) * (FIELD.width / rect.width),
-      y: (e.clientY - rect.top) * (FIELD.height / rect.height),
-    };
-    onSwing(mouse);
-  });
-
-  return {
-    held,
-    mouse,
-    take(action) {
-      const has = pressed.has(action);
-      if (has) pressed.delete(action);
-      return has;
-    },
-    snapshot() {
-      return {
-        up: held.up, down: held.down, left: held.left, right: held.right,
-        interact: this.take(ACTION_INTERACT),
-        buildTorch: this.take(ACTION_TORCH),
-        buildFence: this.take(ACTION_FENCE),
-        cook: this.take(ACTION_COOK),
-        eat: this.take(ACTION_EAT),
-        swing: false,
-      };
-    },
-  };
+    this.pressed.clear();
+    this.mouseClicked = false;
+    return input;
+  }
 }

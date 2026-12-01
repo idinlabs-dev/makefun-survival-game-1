@@ -1,610 +1,654 @@
-// LUMENBARK renderer: Canvas 2D only, everything drawn in code. The HUD
-// always shows Health and Hunger as bar + number, the tree's light, the
-// day/night clock, and a 5-slot inventory. All canvas text is >= 16 px.
+// LUMENBARK — everything the eye sees.
+//
+// Canvas 2D, drawn from the world state and nothing else: no image
+// assets, no fonts fetched, no randomness here that the state does not
+// already own. The same state always draws the same frame.
+
 import {
-  CAMPFIRE, CYCLE_LEN, DAY_LEN, FIELD, FONT, ITEM_ORDER, ITEMS, MIN_TEXT,
-  PALETTE, TREE,
+  VIEW,
+  DAY_LENGTH,
+  NIGHT_LENGTH,
+  TREE,
+  CAMPFIRE,
+  VITALS,
+  PLAYER,
+  RECIPES,
+  COLORS,
+  SLOTS,
+  SLOT_LABELS,
 } from './config.js';
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
+let lightCanvas = null;
 
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function hexRgb(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-function mix(c1, c2, t) {
-  const a = hexRgb(c1); const b = hexRgb(c2);
-  return `rgb(${Math.round(lerp(a[0], b[0], t))},${Math.round(lerp(a[1], b[1], t))},${Math.round(lerp(a[2], b[2], t))})`;
-}
-
-function roundRect(ctx, x, y, w, h, r) {
+function roundedRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
 }
 
-function bar(ctx, x, y, w, h, frac, fill, label, valueText) {
-  // Label sits left of the bar, value right of it — never on the fill.
-  ctx.fillStyle = '#FFF6DC';
-  ctx.font = `bold ${MIN_TEXT}px ${FONT}`;
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, x - 8, y + h / 2);
-  ctx.fillStyle = 'rgba(0,0,0,0.55)';
-  roundRect(ctx, x, y, w, h, 6);
-  ctx.fill();
-  ctx.fillStyle = fill;
-  const iw = Math.max(0, Math.min(1, frac)) * (w - 4);
-  if (iw > 0) {
-    roundRect(ctx, x + 2, y + 2, iw, h - 4, 4);
-    ctx.fill();
-  }
-  ctx.fillStyle = '#FFF6DC';
-  ctx.textAlign = 'left';
-  ctx.fillText(valueText, x + w + 8, y + h / 2);
+function circle(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
 }
 
-export function createRenderer(canvas) {
-  const ctx = canvas.getContext('2d');
-  canvas.width = FIELD.width;
-  canvas.height = FIELD.height;
-  // Deterministic clock for all animation: driven by the world's own time,
-  // never Date.now(), so a staged shot renders byte-identical every run.
-  let nowT = 0;
-
-  function drawBackground(world) {
-    const t = world.state.cycleT;
-    // 0 = full day, 1 = full night; smooth at the edges.
-    let nightT = 0;
-    if (t >= DAY_LEN - 4 && t < DAY_LEN) nightT = (t - (DAY_LEN - 4)) / 4;
-    else if (t >= DAY_LEN) nightT = 1;
-    else if (t >= CYCLE_LEN - 4) nightT = 1 - (t - (CYCLE_LEN - 4)) / 4;
-    const sky = mix(PALETTE.skyDayTop, PALETTE.skyNightTop, nightT);
-    const skyB = mix(PALETTE.skyDay, PALETTE.skyNight, nightT);
-    const g = ctx.createLinearGradient(0, 64, 0, 512);
-    g.addColorStop(0, sky);
-    g.addColorStop(1, skyB);
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 64, FIELD.width, 448);
-    // Ground
-    ctx.fillStyle = mix(PALETTE.groundDay, PALETTE.groundNight, nightT);
-    ctx.fillRect(0, 300, FIELD.width, 212);
-    ctx.fillStyle = mix(PALETTE.groundDayDark, PALETTE.groundNightDark, nightT);
-    ctx.fillRect(0, 300, FIELD.width, 6);
-    // Grass tufts
-    ctx.fillStyle = mix(PALETTE.grassDay, '#3D4A6B', nightT);
-    // Deterministic tufts from a fixed seed walk (no Math.random).
-    let s = 12345;
-    const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
-    for (let i = 0; i < 46; i += 1) {
-      const x = 20 + rnd() * 984;
-      const y = 320 + rnd() * 180;
-      ctx.fillRect(x, y, 14, 4);
-      ctx.fillRect(x + 3, y - 5, 3, 6);
-      ctx.fillRect(x + 9, y - 4, 3, 5);
-    }
-    // Sun / moon
-    if (nightT < 0.7) {
-      ctx.fillStyle = '#FFF3C4';
-      ctx.beginPath();
-      ctx.arc(880, 110, 26, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (nightT > 0.3) {
-      ctx.fillStyle = '#E8ECF5';
-      ctx.beginPath();
-      ctx.arc(140, 108, 20, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = mix(PALETTE.skyDay, PALETTE.skyNight, nightT);
-      ctx.beginPath();
-      ctx.arc(132, 104, 17, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    return nightT;
+// How dark the world is right now: 0 in full day, 1 in full night,
+// easing over three seconds at each change so dusk actually feels like
+// dusk instead of a light switch.
+function darknessOf(state) {
+  const blend = 3;
+  if (state.phase === 'day') {
+    const toNight = DAY_LENGTH - state.phaseT;
+    if (toNight <= blend) return 1 - toNight / blend;
+    return 0;
   }
+  const toDawn = NIGHT_LENGTH - state.phaseT;
+  if (state.phaseT <= blend) return state.phaseT / blend;
+  if (toDawn <= blend) return toDawn / blend;
+  return 1;
+}
 
-  function drawTree(world, nightT) {
-    const light = world.state.treeLight / 100;
-    // Glow
-    const glow = ctx.createRadialGradient(TREE.x, TREE.y - 40, 10, TREE.x, TREE.y - 40, TREE.crownR + 60);
-    glow.addColorStop(0, `rgba(255, 233, 168, ${0.55 * light})`);
-    glow.addColorStop(1, 'rgba(255, 233, 168, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(TREE.x - 220, TREE.y - 260, 440, 440);
-    // Crown
-    ctx.fillStyle = mix('#7A9B6D', '#2E3A5E', nightT);
-    for (const [dx, dy, r] of [[-70, -90, 52], [0, -120, 62], [70, -90, 52], [-40, -60, 48], [40, -60, 48]]) {
-      ctx.beginPath();
-      ctx.arc(TREE.x + dx, TREE.y + dy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Glowing leaves
-    ctx.fillStyle = `rgba(255, 233, 168, ${0.25 + 0.55 * light})`;
-    for (const [dx, dy] of [[-60, -100], [10, -130], [60, -100], [-30, -70], [30, -80], [0, -95]]) {
-      ctx.beginPath();
-      ctx.arc(TREE.x + dx, TREE.y + dy, 5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Trunk
-    ctx.fillStyle = mix('#6B4A2F', '#3A2A4A', nightT);
-    ctx.fillRect(TREE.x - TREE.trunkW / 2, TREE.y - 60, TREE.trunkW, 90);
-    ctx.fillStyle = mix('#54371F', '#2C1F3A', nightT);
-    ctx.fillRect(TREE.x - 8, TREE.y - 60, 5, 90);
-    ctx.fillRect(TREE.x + 6, TREE.y - 60, 4, 90);
-    // Light meter ring on the trunk
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `bold ${MIN_TEXT}px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('LUMENBARK', TREE.x, TREE.y + 52);
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    roundRect(ctx, TREE.x - 46, TREE.y + 58, 92, 12, 6);
-    ctx.fill();
-    ctx.fillStyle = light > 0.4 ? '#FFD166' : '#E63946';
-    roundRect(ctx, TREE.x - 44, TREE.y + 60, 88 * light, 8, 4);
-    ctx.fill();
-    ctx.textAlign = 'left';
-  }
+function mix(a, b, t) {
+  const pa = parseInt(a.slice(1), 16);
+  const pb = parseInt(b.slice(1), 16);
+  const r = Math.round(((pa >> 16) & 255) + (((pb >> 16) & 255) - ((pa >> 16) & 255)) * t);
+  const g = Math.round(((pa >> 8) & 255) + (((pb >> 8) & 255) - ((pa >> 8) & 255)) * t);
+  const bl = Math.round((pa & 255) + ((pb & 255) - (pa & 255)) * t);
+  return `rgb(${r},${g},${bl})`;
+}
 
-  function drawNode(n, nightT) {
-    if (n.kind === 'dead') {
-      ctx.strokeStyle = mix('#7A6A55', '#4A3A55', nightT);
-      ctx.lineWidth = 7;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(n.x, n.y);
-      ctx.lineTo(n.x + Math.sin(n.sway) * 3, n.y - 44);
-      ctx.moveTo(n.x, n.y - 22);
-      ctx.lineTo(n.x - 16, n.y - 40);
-      ctx.moveTo(n.x, n.y - 28);
-      ctx.lineTo(n.x + 15, n.y - 48);
-      ctx.stroke();
-      ctx.fillStyle = mix('#5C4A38', '#3A2C48', nightT);
-      ctx.beginPath();
-      ctx.ellipse(n.x, n.y, 14, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Chop hits left as notches
-      ctx.fillStyle = '#FFF6DC';
-      ctx.font = `${MIN_TEXT}px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.fillText('Kayu Mati', n.x, n.y + 22);
-      ctx.textAlign = 'left';
-      return;
-    }
-    if (n.kind === 'resin') {
-      ctx.fillStyle = mix('#5F7F55', '#2E3A5E', nightT);
-      ctx.beginPath();
-      ctx.arc(n.x, n.y - 26, 22, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = mix('#6B4A2F', '#3A2A4A', nightT);
-      ctx.fillRect(n.x - 4, n.y - 12, 8, 14);
-      if (n.amount > 0) {
-        ctx.fillStyle = '#FFD166';
-        for (let i = 0; i < n.amount; i += 1) {
-          ctx.beginPath();
-          ctx.arc(n.x - 10 + i * 10, n.y - 30 + (i % 2) * 8, 4, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      ctx.fillStyle = '#FFF6DC';
-      ctx.font = `${MIN_TEXT}px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.fillText('Resin', n.x, n.y + 20);
-      ctx.textAlign = 'left';
-      return;
-    }
-    // mushroom
-    ctx.fillStyle = mix('#8A7A5A', '#3A2C48', nightT);
-    ctx.fillRect(n.x - 2, n.y - 10, 4, 12);
-    ctx.fillStyle = '#E76F51';
-    ctx.beginPath();
-    ctx.arc(n.x, n.y - 10, 11, Math.PI, 0);
-    ctx.fill();
-    ctx.fillStyle = '#FFF6DC';
-    ctx.beginPath();
-    ctx.arc(n.x - 4, n.y - 14, 2, 0, Math.PI * 2);
-    ctx.arc(n.x + 4, n.y - 16, 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `${MIN_TEXT}px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('Jamur', n.x, n.y + 20);
-    ctx.textAlign = 'left';
-  }
-
-  function drawTorch(t, nightT) {
-    ctx.fillStyle = mix('#5C4326', '#3A2C48', nightT);
-    ctx.fillRect(t.x - 3, t.y - 18, 6, 20);
-    const flick = Math.sin(nowT * 11 + t.x) * 2;
-    ctx.fillStyle = '#FF9F1C';
-    ctx.beginPath();
-    ctx.moveTo(t.x, t.y - 34 + flick);
-    ctx.quadraticCurveTo(t.x + 8, t.y - 22, t.x, t.y - 16);
-    ctx.quadraticCurveTo(t.x - 8, t.y - 22, t.x, t.y - 34 + flick);
-    ctx.fill();
-    ctx.fillStyle = '#FFD166';
-    ctx.beginPath();
-    ctx.arc(t.x, t.y - 22, 4, 0, Math.PI * 2);
+function drawGround(ctx, state, dark) {
+  const sky = mix(COLORS.daySky, COLORS.nightSky, dark);
+  const ground = mix(COLORS.dayGround, COLORS.nightGround, dark);
+  const groundDark = mix(COLORS.dayGroundDark, COLORS.nightFog, dark);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  ctx.fillStyle = ground;
+  ctx.fillRect(0, 84, VIEW.width, VIEW.height - 84);
+  // A soft horizon line where the clearing meets the forest wall.
+  ctx.fillStyle = groundDark;
+  ctx.fillRect(0, 84, VIEW.width, 6);
+  for (const dot of state.groundDots) {
+    ctx.fillStyle = dot.shade > 0.5 ? groundDark : ground;
+    circle(ctx, dot.x, dot.y, dot.r);
     ctx.fill();
   }
-
-  function drawCampfire(world, nightT) {
-    const lit = world.state.campfireFuel > 0;
-    ctx.fillStyle = mix('#8A8A8A', '#4A4A5E', nightT);
-    for (const [dx, dy] of [[-18, 6], [18, 6], [0, 12], [-10, 12], [10, 12]]) {
-      ctx.beginPath();
-      ctx.arc(CAMPFIRE.x + dx, CAMPFIRE.y + dy, 6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.strokeStyle = mix('#5C4326', '#3A2C48', nightT);
+  // Dead trees stand at the edges, watching.
+  for (const tree of state.deadTrees) {
+    ctx.strokeStyle = mix('#5A4632', '#141824', dark);
     ctx.lineWidth = 5;
-    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(CAMPFIRE.x - 14, CAMPFIRE.y + 4);
-    ctx.lineTo(CAMPFIRE.x + 14, CAMPFIRE.y + 4);
-    ctx.moveTo(CAMPFIRE.x - 14, CAMPFIRE.y + 8);
-    ctx.lineTo(CAMPFIRE.x + 14, CAMPFIRE.y + 2);
+    ctx.moveTo(tree.x, tree.y + 26);
+    ctx.lineTo(tree.x, tree.y - 18);
+    ctx.moveTo(tree.x, tree.y - 2);
+    ctx.lineTo(tree.x - 12, tree.y - 16);
+    ctx.moveTo(tree.x, tree.y - 8);
+    ctx.lineTo(tree.x + 11, tree.y - 22);
     ctx.stroke();
-    if (lit) {
-      const flick = Math.sin(nowT * 12) * 3;
-      ctx.fillStyle = '#FF9F1C';
-      ctx.beginPath();
-      ctx.moveTo(CAMPFIRE.x, CAMPFIRE.y - 26 + flick);
-      ctx.quadraticCurveTo(CAMPFIRE.x + 12, CAMPFIRE.y - 8, CAMPFIRE.x, CAMPFIRE.y + 2);
-      ctx.quadraticCurveTo(CAMPFIRE.x - 12, CAMPFIRE.y - 8, CAMPFIRE.x, CAMPFIRE.y - 26 + flick);
+  }
+}
+
+function drawNodes(ctx, state, dark) {
+  for (const node of state.nodes) {
+    if (node.kind === 'log') {
+      ctx.fillStyle = mix('#8A5A33', '#3A2E22', dark);
+      roundedRect(ctx, node.x - 20, node.y - 8, 40, 16, 7);
       ctx.fill();
-      ctx.fillStyle = '#FFD166';
-      ctx.beginPath();
-      ctx.arc(CAMPFIRE.x, CAMPFIRE.y - 6, 6, 0, Math.PI * 2);
+      ctx.fillStyle = mix('#C89B6A', '#6B5638', dark);
+      circle(ctx, node.x + 20, node.y, 7);
       ctx.fill();
-    }
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `${MIN_TEXT}px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(lit ? 'Api Unggun' : 'Api Padam — E: +Kayu', CAMPFIRE.x, CAMPFIRE.y + 32);
-    ctx.textAlign = 'left';
-  }
-
-  function drawFence(f, nightT) {
-    ctx.fillStyle = mix('#8B5A2B', '#4A3A55', nightT);
-    ctx.fillRect(f.x - 26, f.y - 16, 52, 6);
-    ctx.fillRect(f.x - 26, f.y - 4, 52, 6);
-    ctx.fillRect(f.x - 24, f.y - 22, 6, 28);
-    ctx.fillRect(f.x - 3, f.y - 22, 6, 28);
-    ctx.fillRect(f.x + 18, f.y - 22, 6, 28);
-  }
-
-  const WISP_R = 15;
-
-  function drawWisp(w) {
-    const bob = Math.sin(w.wob) * 3;
-    ctx.fillStyle = 'rgba(42, 33, 64, 0.92)';
-    ctx.beginPath();
-    ctx.arc(w.x, w.y + bob, WISP_R, 0, Math.PI * 2);
-    ctx.arc(w.x - 10, w.y + 6 + bob, 10, 0, Math.PI * 2);
-    ctx.arc(w.x + 10, w.y + 6 + bob, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(61, 44, 90, 0.9)';
-    ctx.beginPath();
-    ctx.arc(w.x, w.y - 4 + bob, 9, 0, Math.PI * 2);
-    ctx.fill();
-    // White eyes — the threat is readable even in the dark.
-    ctx.fillStyle = PALETTE.wispEye;
-    ctx.beginPath();
-    ctx.arc(w.x - 5, w.y - 2 + bob, 3.2, 0, Math.PI * 2);
-    ctx.arc(w.x + 5, w.y - 2 + bob, 3.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#1B2A4A';
-    ctx.beginPath();
-    ctx.arc(w.x - 5, w.y - 2 + bob, 1.4, 0, Math.PI * 2);
-    ctx.arc(w.x + 5, w.y - 2 + bob, 1.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `${MIN_TEXT}px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('Shadewisp', w.x, w.y + 30 + bob);
-    ctx.textAlign = 'left';
-  }
-
-  function drawPlayer(world) {
-    const p = world.state.player;
-    const blink = p.invuln > 0 && Math.floor(nowT * 8) % 2 === 0;
-    if (blink) return;
-    const x = p.x; const y = p.y;
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-    ctx.beginPath();
-    ctx.ellipse(x, y + 16, 16, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Moss-green cloak
-    ctx.fillStyle = '#4E7A4E';
-    ctx.beginPath();
-    ctx.moveTo(x, y - 22);
-    ctx.lineTo(x - 13, y + 14);
-    ctx.lineTo(x + 13, y + 14);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#3C5F3C';
-    ctx.fillRect(x - 13, y + 10, 26, 4);
-    // Hood + face
-    ctx.fillStyle = '#4E7A4E';
-    ctx.beginPath();
-    ctx.arc(x, y - 16, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#F2C89B';
-    ctx.beginPath();
-    ctx.arc(x + Math.cos(p.face) * 3, y - 15, 6.5, 0, Math.PI * 2);
-    ctx.fill();
-    // Little lantern on the back
-    ctx.fillStyle = '#FFD166';
-    ctx.beginPath();
-    ctx.arc(x - Math.cos(p.face) * 10, y - 8, 4, 0, Math.PI * 2);
-    ctx.fill();
-    // Axe while chopping
-    if (p.chopAnim > 0) {
-      const a = -0.9 + (0.3 - p.chopAnim) * 6;
-      ctx.save();
-      ctx.translate(x + Math.cos(p.face) * 14, y - 6);
-      ctx.rotate(a);
-      ctx.strokeStyle = '#8B5A2B';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(0, -18);
-      ctx.stroke();
-      ctx.fillStyle = '#C0C0C0';
-      ctx.fillRect(-2, -24, 10, 7);
-      ctx.restore();
-    }
-    // Torch swing arc
-    if (p.swing > 0) {
-      const prog = 1 - p.swing / 0.28;
-      const a0 = p.face - 1.1 + prog * 2.2;
-      ctx.strokeStyle = 'rgba(255, 209, 102, 0.9)';
-      ctx.lineWidth = 8;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.arc(x, y - 8, 52, a0 - 0.5, a0 + 0.5);
-      ctx.stroke();
-      ctx.fillStyle = '#FFD166';
-      for (let i = 0; i < 5; i += 1) {
-        const sa = a0 + (i - 2) * 0.22;
+      ctx.fillStyle = mix('#8A5A33', '#3A2E22', dark);
+      circle(ctx, node.x + 20, node.y, 3.5);
+      ctx.fill();
+      // Chop marks show how much of the log is left.
+      ctx.strokeStyle = mix('#5A3A1E', '#241A10', dark);
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 3 - node.hits; i++) {
+        const cx = node.x - 12 + i * 10;
         ctx.beginPath();
-        ctx.arc(x + Math.cos(sa) * 56, y - 8 + Math.sin(sa) * 56, 3, 0, Math.PI * 2);
+        ctx.moveTo(cx - 3, node.y - 6);
+        ctx.lineTo(cx + 3, node.y + 6);
+        ctx.stroke();
+      }
+    } else if (node.kind === 'resin') {
+      ctx.strokeStyle = mix('#4A5A34', '#20242E', dark);
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(node.x, node.y + 10);
+      ctx.lineTo(node.x, node.y - 14);
+      ctx.stroke();
+      ctx.fillStyle = mix(COLORS.dayLeaf, '#2E4A3A', dark);
+      circle(ctx, node.x - 8, node.y - 10, 7);
+      ctx.fill();
+      circle(ctx, node.x + 8, node.y - 12, 7);
+      ctx.fill();
+      circle(ctx, node.x, node.y - 18, 8);
+      ctx.fill();
+      // The resin itself glows, day or night.
+      const glow = ctx.createRadialGradient(node.x, node.y - 8, 1, node.x, node.y - 8, 14);
+      glow.addColorStop(0, 'rgba(140, 255, 190, 0.95)');
+      glow.addColorStop(1, 'rgba(140, 255, 190, 0)');
+      ctx.fillStyle = glow;
+      circle(ctx, node.x, node.y - 8, 14);
+      ctx.fill();
+    } else {
+      // Mushroom cluster: a red cap that is easy to spot in the grass.
+      for (const off of [-7, 0, 7]) {
+        const mx = node.x + off;
+        const my = node.y + (off === 0 ? 0 : 4);
+        ctx.fillStyle = mix('#E8DCC0', '#8A8296', dark);
+        ctx.fillRect(mx - 2, my - 2, 4, 8);
+        ctx.fillStyle = mix('#D84A3A', '#7A2A26', dark);
+        ctx.beginPath();
+        ctx.arc(mx, my - 2, 7, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = mix('#FFFFFF', '#CFC8D8', dark);
+        circle(ctx, mx - 3, my - 5, 1.4);
+        ctx.fill();
+        circle(ctx, mx + 3, my - 6, 1.2);
         ctx.fill();
       }
     }
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `bold ${MIN_TEXT}px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('Rook', x, y + 34);
-    ctx.textAlign = 'left';
   }
+}
 
-  function drawNight(world, nightT) {
-    if (nightT <= 0) return;
-    // Darkness over the field, then warm light pools cut back in.
-    ctx.fillStyle = `rgba(13, 18, 48, ${0.62 * nightT})`;
-    ctx.fillRect(0, 64, FIELD.width, 448);
-    ctx.fillStyle = `rgba(61, 44, 90, ${0.18 * nightT})`;
-    ctx.fillRect(0, 64, FIELD.width, 448);
-    ctx.globalCompositeOperation = 'lighter';
-    const pools = [];
-    if (world.state.campfireFuel > 0) pools.push([CAMPFIRE.x, CAMPFIRE.y - 6, CAMPFIRE.lightR]);
-    for (const t of world.state.torches) pools.push([t.x, t.y - 14, 110]);
-    pools.push([TREE.x, TREE.y - 40, 150]);
-    pools.push([world.state.player.x, world.state.player.y - 8, 70]);
-    for (const [x, y, r] of pools) {
-      const g = ctx.createRadialGradient(x, y, 8, x, y, r);
-      g.addColorStop(0, 'rgba(255, 159, 28, 0.34)');
-      g.addColorStop(0.6, 'rgba(255, 159, 28, 0.14)');
-      g.addColorStop(1, 'rgba(255, 159, 28, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    ctx.globalCompositeOperation = 'source-over';
-  }
-
-  function drawHUD(world) {
-    const s = world.state;
-    const p = s.player;
-    ctx.fillStyle = PALETTE.panel;
-    ctx.fillRect(0, 0, FIELD.width, 64);
-    ctx.fillStyle = PALETTE.panelEdge;
-    ctx.fillRect(0, 62, FIELD.width, 2);
-    // Title
-    ctx.fillStyle = '#FFD166';
-    ctx.font = `bold 26px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('LUMENBARK', 16, 22);
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `${MIN_TEXT}px ${FONT}`;
-    ctx.fillText('Penjaga Cahaya Terakhir', 16, 46);
-    // Day / night clock
-    const night = world.isNight();
-    const clockX = 300;
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `bold ${MIN_TEXT + 2}px ${FONT}`;
-    ctx.fillText(night ? `Malam ${s.night}` : `Siang — Hari ${s.night}`, clockX, 20);
-    ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    roundRect(ctx, clockX, 32, 180, 10, 5);
+function drawFences(ctx, state, dark) {
+  for (const fence of state.fences) {
+    const worn = fence.hp < 15;
+    ctx.fillStyle = mix(worn ? '#7A5A38' : '#9A6B3F', '#33291D', dark);
+    roundedRect(ctx, fence.x - 18, fence.y - 16, 36, 7, 3);
     ctx.fill();
-    ctx.fillStyle = night ? '#7F7FD0' : '#FFD166';
-    roundRect(ctx, clockX, 32, 180 * (s.cycleT / CYCLE_LEN), 10, 5);
+    roundedRect(ctx, fence.x - 18, fence.y - 4, 36, 7, 3);
     ctx.fill();
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `${MIN_TEXT}px ${FONT}`;
-    ctx.fillText(night ? 'Bertahanlah sampai fajar!' : 'Kumpulkan sebelum malam', clockX, 54);
-    // Health + hunger (bar + number, always visible)
-    const healthFrac = p.health / 100;
-    bar(ctx, 580, 12, 120, 18, healthFrac, healthFrac > 0.7 ? PALETTE.healthGreen : PALETTE.healthRed,
-      'Health', `${Math.round(p.health)}/100`);
-    const hungerFrac = p.hunger / 100;
-    bar(ctx, 580, 36, 120, 18, hungerFrac, hungerFrac > 0.35 ? PALETTE.hungerYellow : PALETTE.healthRed,
-      'Hunger', `${Math.round(p.hunger)}/100`);
-    // Tree light
-    const lightFrac = s.treeLight / 100;
-    bar(ctx, 860, 12, 100, 18, lightFrac, '#FFD166', 'Cahaya', `${Math.round(s.treeLight)}%`);
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `${MIN_TEXT}px ${FONT}`;
-    ctx.fillText(`Skor ${world.score()}`, 860, 46);
-    ctx.textBaseline = 'alphabetic';
+    ctx.fillRect(fence.x - 20, fence.y - 20, 5, 26);
+    ctx.fillRect(fence.x + 15, fence.y - 20, 5, 26);
   }
+}
 
-  function drawInventory(world) {
-    const s = world.state;
-    ctx.fillStyle = PALETTE.panel;
-    ctx.fillRect(0, 512, FIELD.width, 64);
-    ctx.fillStyle = PALETTE.panelEdge;
-    ctx.fillRect(0, 512, FIELD.width, 2);
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `bold ${MIN_TEXT}px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Inventory', 16, 544);
-    let x = 90;
-    for (const key of ITEM_ORDER) {
-      const item = ITEMS[key];
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      roundRect(ctx, x, 522, 84, 44, 8);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-      ctx.lineWidth = 1;
-      roundRect(ctx, x, 522, 84, 44, 8);
-      ctx.stroke();
-      ctx.fillStyle = item.color;
-      ctx.beginPath();
-      ctx.arc(x + 14, 544, 8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#FFF6DC';
-      ctx.font = `${MIN_TEXT}px ${FONT}`;
-      ctx.fillText(item.short, x + 26, 536);
-      ctx.font = `bold ${MIN_TEXT + 2}px ${FONT}`;
-      ctx.fillText(`x${s.inv[key]}`, x + 26, 556);
-      x += 86;
-    }
-    // Controls hint
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `${MIN_TEXT}px ${FONT}`;
-    ctx.textAlign = 'right';
-    ctx.fillText('WASD · E kumpul · 1 Obor · 2 Pagar · F masak · Q makan · Klik ayun', 1008, 544);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
+function drawTorch(ctx, x, y, burn, dark) {
+  const flicker = 1 + Math.sin((x + y) * 0.7) * 0.08;
+  const glowR = RECIPES.torch.lightRadius * 0.55 * flicker;
+  const glow = ctx.createRadialGradient(x, y - 14, 2, x, y - 14, glowR);
+  glow.addColorStop(0, 'rgba(255, 201, 94, 0.5)');
+  glow.addColorStop(1, 'rgba(255, 201, 94, 0)');
+  ctx.fillStyle = glow;
+  circle(ctx, x, y - 14, glowR);
+  ctx.fill();
+  ctx.fillStyle = mix('#6B4A2F', '#2E2418', dark);
+  ctx.fillRect(x - 2.5, y - 12, 5, 16);
+  ctx.fillStyle = COLORS.torchFlame;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 26 * flicker);
+  ctx.quadraticCurveTo(x + 6, y - 14, x, y - 8);
+  ctx.quadraticCurveTo(x - 6, y - 14, x, y - 26 * flicker);
+  ctx.fill();
+  ctx.fillStyle = COLORS.torchGlow;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 20 * flicker);
+  ctx.quadraticCurveTo(x + 3.5, y - 12, x, y - 9);
+  ctx.quadraticCurveTo(x - 3.5, y - 12, x, y - 20 * flicker);
+  ctx.fill();
+  if (burn < 8) {
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(x - 2.5, y - 12, 5, 16);
   }
+}
 
-  function drawFloats(world) {
-    const s = world.state;
-    ctx.font = `bold ${MIN_TEXT + 2}px ${FONT}`;
-    ctx.textAlign = 'center';
-    for (const f of s.floats) {
-      ctx.globalAlpha = Math.min(1, f.life);
-      ctx.fillStyle = f.color;
-      ctx.fillText(f.text, f.x, f.y);
-    }
-    ctx.globalAlpha = 1;
-    if (s.toast) {
-      ctx.globalAlpha = Math.min(1, s.toast.life);
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
-      const w = ctx.measureText(s.toast.text).width + 36;
-      roundRect(ctx, FIELD.width / 2 - w / 2, 84, w, s.toast.sub ? 58 : 40, 10);
-      ctx.fill();
-      ctx.fillStyle = '#FFD166';
-      ctx.font = `bold 22px ${FONT}`;
-      ctx.fillText(s.toast.text, FIELD.width / 2, 112);
-      if (s.toast.sub) {
-        ctx.fillStyle = '#FFF6DC';
-        ctx.font = `${MIN_TEXT}px ${FONT}`;
-        ctx.fillText(s.toast.sub, FIELD.width / 2, 134);
-      }
-      ctx.globalAlpha = 1;
-    }
-    ctx.textAlign = 'left';
-  }
-
-  function drawPanel(title, lines, foot) {
-    ctx.fillStyle = 'rgba(10, 8, 20, 0.72)';
-    ctx.fillRect(0, 64, FIELD.width, 448);
-    ctx.fillStyle = PALETTE.panel;
-    roundRect(ctx, 232, 130, 560, 330, 14);
+function drawCampfire(ctx, state, dark) {
+  const flick = Math.sin(state.time * 7) * 0.5 + Math.sin(state.time * 13) * 0.5;
+  const glow = ctx.createRadialGradient(
+    CAMPFIRE.x, CAMPFIRE.y - 8, 4,
+    CAMPFIRE.x, CAMPFIRE.y - 8, CAMPFIRE.lightRadius * 0.7,
+  );
+  glow.addColorStop(0, 'rgba(255, 159, 28, 0.55)');
+  glow.addColorStop(1, 'rgba(255, 159, 28, 0)');
+  ctx.fillStyle = glow;
+  circle(ctx, CAMPFIRE.x, CAMPFIRE.y - 8, CAMPFIRE.lightRadius * 0.7);
+  ctx.fill();
+  // Stone ring.
+  ctx.fillStyle = mix('#8A8A8A', '#3A3F4A', dark);
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2;
+    circle(ctx, CAMPFIRE.x + Math.cos(a) * 15, CAMPFIRE.y + Math.sin(a) * 8, 4.5);
     ctx.fill();
-    ctx.strokeStyle = PALETTE.panelEdge;
-    ctx.lineWidth = 2;
-    roundRect(ctx, 232, 130, 560, 330, 14);
+  }
+  // Logs and flame.
+  ctx.strokeStyle = mix('#5A3A1E', '#241A10', dark);
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(CAMPFIRE.x - 9, CAMPFIRE.y + 4);
+  ctx.lineTo(CAMPFIRE.x + 9, CAMPFIRE.y - 2);
+  ctx.moveTo(CAMPFIRE.x + 9, CAMPFIRE.y + 4);
+  ctx.lineTo(CAMPFIRE.x - 9, CAMPFIRE.y - 2);
+  ctx.stroke();
+  const h = 20 + flick * 3;
+  ctx.fillStyle = COLORS.torchFlame;
+  ctx.beginPath();
+  ctx.moveTo(CAMPFIRE.x, CAMPFIRE.y - h);
+  ctx.quadraticCurveTo(CAMPFIRE.x + 9, CAMPFIRE.y - 6, CAMPFIRE.x, CAMPFIRE.y + 2);
+  ctx.quadraticCurveTo(CAMPFIRE.x - 9, CAMPFIRE.y - 6, CAMPFIRE.x, CAMPFIRE.y - h);
+  ctx.fill();
+  ctx.fillStyle = COLORS.torchGlow;
+  ctx.beginPath();
+  ctx.moveTo(CAMPFIRE.x, CAMPFIRE.y - h * 0.6);
+  ctx.quadraticCurveTo(CAMPFIRE.x + 5, CAMPFIRE.y - 4, CAMPFIRE.x, CAMPFIRE.y + 2);
+  ctx.quadraticCurveTo(CAMPFIRE.x - 5, CAMPFIRE.y - 4, CAMPFIRE.x, CAMPFIRE.y - h * 0.6);
+  ctx.fill();
+}
+
+function drawTree(ctx, state, dark) {
+  const light = state.treeLight / VITALS.lightMax;
+  // The glow of the canopy is the health bar of the whole forest.
+  const glowR = TREE.glowRadius * (0.6 + 0.4 * light);
+  const glow = ctx.createRadialGradient(TREE.x, TREE.y - 40, 8, TREE.x, TREE.y - 40, glowR);
+  glow.addColorStop(0, `rgba(255, 233, 168, ${0.55 * light + 0.1})`);
+  glow.addColorStop(1, 'rgba(255, 233, 168, 0)');
+  ctx.fillStyle = glow;
+  circle(ctx, TREE.x, TREE.y - 40, glowR);
+  ctx.fill();
+  // Trunk.
+  ctx.fillStyle = mix(COLORS.treeBark, '#33241A', dark);
+  ctx.beginPath();
+  ctx.moveTo(TREE.x - 20, TREE.y + 34);
+  ctx.quadraticCurveTo(TREE.x - 26, TREE.y - 30, TREE.x - 12, TREE.y - 62);
+  ctx.lineTo(TREE.x + 12, TREE.y - 62);
+  ctx.quadraticCurveTo(TREE.x + 26, TREE.y - 30, TREE.x + 20, TREE.y + 34);
+  ctx.closePath();
+  ctx.fill();
+  // Canopy: layered circles, brighter while the light holds.
+  const leaf = mix(COLORS.treeLeaf, '#2E4A2E', dark);
+  const leafBright = mix('#B5E39A', '#4A6A3E', dark);
+  const canopy = [
+    [TREE.x - 38, TREE.y - 58, 30],
+    [TREE.x + 38, TREE.y - 58, 30],
+    [TREE.x, TREE.y - 84, 36],
+    [TREE.x - 18, TREE.y - 44, 26],
+    [TREE.x + 18, TREE.y - 44, 26],
+  ];
+  for (const [cx, cy, r] of canopy) {
+    ctx.fillStyle = leaf;
+    circle(ctx, cx, cy, r);
+    ctx.fill();
+  }
+  ctx.fillStyle = leafBright;
+  circle(ctx, TREE.x - 10, TREE.y - 80, 12);
+  ctx.fill();
+  circle(ctx, TREE.x + 16, TREE.y - 66, 9);
+  ctx.fill();
+  // Fireflies of light drift in the canopy while it still glows.
+  if (light > 0.05) {
+    ctx.fillStyle = `rgba(255, 233, 168, ${0.8 * light})`;
+    for (let i = 0; i < 6; i++) {
+      const a = state.time * 0.6 + i * 1.05;
+      const fx = TREE.x + Math.cos(a) * (18 + (i % 3) * 10);
+      const fy = TREE.y - 60 + Math.sin(a * 1.3) * 14;
+      circle(ctx, fx, fy, 1.8);
+      ctx.fill();
+    }
+  }
+}
+
+function drawWisps(ctx, state) {
+  for (const w of state.wisps) {
+    const bob = Math.sin(w.wobble * 2) * 2;
+    ctx.fillStyle = 'rgba(36, 31, 51, 0.9)';
+    circle(ctx, w.x, w.y + bob, 13);
+    ctx.fill();
+    circle(ctx, w.x - 8, w.y + 6 + bob, 8);
+    ctx.fill();
+    circle(ctx, w.x + 8, w.y + 6 + bob, 8);
+    ctx.fill();
+    // Two white eyes, and nothing else: that is what makes them scary.
+    ctx.fillStyle = COLORS.wispEye;
+    circle(ctx, w.x - 4.5, w.y - 2 + bob, 2.2);
+    ctx.fill();
+    circle(ctx, w.x + 4.5, w.y - 2 + bob, 2.2);
+    ctx.fill();
+    ctx.fillStyle = COLORS.wispBody;
+    circle(ctx, w.x - 4.5, w.y - 2 + bob, 1);
+    ctx.fill();
+    circle(ctx, w.x + 4.5, w.y - 2 + bob, 1);
+    ctx.fill();
+  }
+}
+
+function drawPlayer(ctx, state, dark) {
+  const p = state.player;
+  const blink = p.hurtT > 0 && Math.floor(state.time * 12) % 2 === 0;
+  if (blink) return; // Hurt flash: Rook flickers for a beat after a hit.
+  const facing = Math.cos(p.face) >= 0 ? 1 : -1;
+  // Cloak.
+  ctx.fillStyle = mix(COLORS.cloak, '#2E4A38', dark);
+  ctx.beginPath();
+  ctx.moveTo(p.x, p.y - 16);
+  ctx.quadraticCurveTo(p.x + 13, p.y - 2, p.x + 10, p.y + 13);
+  ctx.lineTo(p.x - 10, p.y + 13);
+  ctx.quadraticCurveTo(p.x - 13, p.y - 2, p.x, p.y - 16);
+  ctx.fill();
+  ctx.fillStyle = mix(COLORS.cloakDark, '#22382B', dark);
+  ctx.beginPath();
+  ctx.moveTo(p.x, p.y - 16);
+  ctx.lineTo(p.x + 4, p.y + 13);
+  ctx.lineTo(p.x - 4, p.y + 13);
+  ctx.closePath();
+  ctx.fill();
+  // Hooded head.
+  ctx.fillStyle = mix(COLORS.cloak, '#2E4A38', dark);
+  circle(ctx, p.x, p.y - 18, 9);
+  ctx.fill();
+  ctx.fillStyle = mix('#E8C9A0', '#8A7A66', dark);
+  circle(ctx, p.x + facing * 3, p.y - 17, 5.5);
+  ctx.fill();
+  // The little lantern on Rook's back, always lit.
+  ctx.fillStyle = COLORS.torchGlow;
+  circle(ctx, p.x - facing * 11, p.y - 6, 3.4);
+  ctx.fill();
+  ctx.strokeStyle = mix('#6B4A2F', '#2E2418', dark);
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(p.x - facing * 8, p.y - 12);
+  ctx.lineTo(p.x - facing * 11, p.y - 9);
+  ctx.stroke();
+  // The swing: a bright arc while the lantern sweeps.
+  if (p.swingT > 0) {
+    const progress = 1 - p.swingT / PLAYER.swingCooldown;
+    const start = p.swingAngle - 1.1 + progress * 1.6;
+    ctx.strokeStyle = 'rgba(255, 201, 94, 0.9)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, PLAYER.swingReach * 0.8, start, start + 0.9);
     ctx.stroke();
-    ctx.fillStyle = '#FFD166';
-    ctx.font = `bold 34px ${FONT}`;
+    ctx.strokeStyle = 'rgba(255, 233, 168, 0.5)';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, PLAYER.swingReach * 0.8, start, start + 0.5);
+    ctx.stroke();
+  }
+}
+
+function drawFloaters(ctx, state) {
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 14px system-ui, sans-serif';
+  for (const f of state.floaters) {
+    const alpha = 1 - f.t / f.life;
+    ctx.fillStyle = `rgba(255, 240, 180, ${alpha})`;
+    ctx.fillText(f.text, f.x, f.y - f.t * 26);
+  }
+}
+
+// Night falls as a sheet of dark with holes cut where the light is.
+function drawNight(ctx, state, dark) {
+  if (dark <= 0.01) return;
+  if (!lightCanvas) {
+    lightCanvas = document.createElement('canvas');
+    lightCanvas.width = VIEW.width;
+    lightCanvas.height = VIEW.height;
+  }
+  const lctx = lightCanvas.getContext('2d');
+  lctx.clearRect(0, 0, VIEW.width, VIEW.height);
+  lctx.globalCompositeOperation = 'source-over';
+  lctx.fillStyle = `rgba(9, 13, 34, ${0.62 * dark})`;
+  lctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  lctx.globalCompositeOperation = 'destination-out';
+  const holes = [
+    { x: CAMPFIRE.x, y: CAMPFIRE.y - 8, r: CAMPFIRE.lightRadius },
+    { x: TREE.x, y: TREE.y - 40, r: TREE.glowRadius * 0.9 },
+    { x: state.player.x, y: state.player.y, r: 90 },
+  ];
+  for (const torch of state.torches) {
+    holes.push({ x: torch.x, y: torch.y - 14, r: RECIPES.torch.lightRadius });
+  }
+  for (const hole of holes) {
+    const g = lctx.createRadialGradient(hole.x, hole.y, 4, hole.x, hole.y, hole.r);
+    g.addColorStop(0, 'rgba(0,0,0,1)');
+    g.addColorStop(0.75, 'rgba(0,0,0,0.85)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    lctx.fillStyle = g;
+    lctx.beginPath();
+    lctx.arc(hole.x, hole.y, hole.r, 0, Math.PI * 2);
+    lctx.fill();
+  }
+  ctx.drawImage(lightCanvas, 0, 0);
+}
+
+function bar(ctx, x, y, w, h, frac, fill, empty) {
+  ctx.fillStyle = empty;
+  roundedRect(ctx, x, y, w, h, h / 2);
+  ctx.fill();
+  if (frac > 0.005) {
+    ctx.fillStyle = fill;
+    roundedRect(ctx, x, y, Math.max(h, w * frac), h, h / 2);
+    ctx.fill();
+  }
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+  ctx.lineWidth = 1;
+  roundedRect(ctx, x, y, w, h, h / 2);
+  ctx.stroke();
+}
+
+function drawHud(ctx, state) {
+  const panel = COLORS.hudPanel;
+  const edge = COLORS.hudEdge;
+  ctx.textBaseline = 'middle';
+
+  // Top-left: health and hunger.
+  ctx.fillStyle = panel;
+  roundedRect(ctx, 12, 10, 300, 48, 9);
+  ctx.fill();
+  ctx.strokeStyle = edge;
+  ctx.lineWidth = 1.5;
+  roundedRect(ctx, 12, 10, 300, 48, 9);
+  ctx.stroke();
+  ctx.fillStyle = '#FFE9A8';
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Health', 22, 26);
+  bar(ctx, 78, 18, 150, 13, state.health / VITALS.healthMax,
+    state.health > 30 ? '#7AC74F' : '#D84A3A', 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  ctx.fillText(`${Math.ceil(state.health)}/100`, 236, 26);
+  ctx.fillStyle = '#FFE9A8';
+  ctx.fillText('Hunger', 22, 46);
+  bar(ctx, 78, 38, 150, 13, state.hunger / VITALS.hungerMax,
+    state.hunger > 30 ? '#FFC95E' : '#D84A3A', 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(`${Math.ceil(state.hunger)}/100`, 236, 46);
+
+  // Top-right: the tree's light and the clock.
+  ctx.fillStyle = panel;
+  roundedRect(ctx, VIEW.width - 312, 10, 300, 48, 9);
+  ctx.fill();
+  ctx.strokeStyle = edge;
+  roundedRect(ctx, VIEW.width - 312, 10, 300, 48, 9);
+  ctx.stroke();
+  ctx.fillStyle = '#FFE9A8';
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Cahaya', VIEW.width - 302, 26);
+  bar(ctx, VIEW.width - 246, 18, 130, 13, state.treeLight / VITALS.lightMax,
+    '#FFE9A8', 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(`${Math.ceil(state.treeLight)}`, VIEW.width - 108, 26);
+  const phaseName = state.phase === 'day' ? 'Siang' : 'Malam';
+  const left = Math.ceil(
+    (state.phase === 'day' ? DAY_LENGTH : NIGHT_LENGTH) - state.phaseT,
+  );
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 13px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(`${phaseName} ${state.day} — ${left} dtk`, VIEW.width - 22, 46);
+
+  // Bottom-left: five inventory slots, icon plus count.
+  const slotSize = 46;
+  const gap = 6;
+  const totalW = SLOTS.length * slotSize + (SLOTS.length - 1) * gap;
+  const startX = 12;
+  const startY = VIEW.height - slotSize - 12;
+  for (let i = 0; i < SLOTS.length; i++) {
+    const key = SLOTS[i];
+    const x = startX + i * (slotSize + gap);
+    ctx.fillStyle = panel;
+    roundedRect(ctx, x, startY, slotSize, slotSize, 8);
+    ctx.fill();
+    ctx.strokeStyle = edge;
+    ctx.lineWidth = 1.2;
+    roundedRect(ctx, x, startY, slotSize, slotSize, 8);
+    ctx.stroke();
+    drawSlotIcon(ctx, key, x + slotSize / 2, startY + 17);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 14px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(title, FIELD.width / 2, 178);
-    ctx.fillStyle = '#FFF6DC';
-    ctx.font = `${MIN_TEXT + 2}px ${FONT}`;
-    let y = 214;
-    for (const line of lines) {
-      ctx.fillText(line, FIELD.width / 2, y);
-      y += 30;
-    }
-    ctx.fillStyle = '#FFD166';
-    ctx.font = `bold ${MIN_TEXT + 2}px ${FONT}`;
-    ctx.fillText(foot, FIELD.width / 2, 428);
-    ctx.textAlign = 'left';
+    ctx.fillText(`x${state.inv[key]}`, x + slotSize / 2, startY + 38);
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('WASD gerak · E kumpul · 1 Obor · 2 Pagar · F masak · 3/4 makan · Klik ayun',
+    startX, startY - 8);
+
+  // The banner: one big line in the middle when the phase turns.
+  if (state.bannerT > 0 && state.banner) {
+    const alpha = Math.min(1, state.bannerT);
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.35 * alpha})`;
+    ctx.fillRect(0, VIEW.height / 2 - 34, VIEW.width, 52);
+    ctx.fillStyle = `rgba(255, 233, 168, ${alpha})`;
+    ctx.font = 'bold 26px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(state.banner, VIEW.width / 2, VIEW.height / 2 - 7);
   }
 
-  function draw(world, screen, best) {
-    nowT = world.state.totalT;
-    const nightT = drawBackground(world);
-    for (const n of world.state.nodes) drawNode(n, nightT);
-    for (const f of world.state.fences) drawFence(f, nightT);
-    for (const t of world.state.torches) drawTorch(t, nightT);
-    drawCampfire(world, nightT);
-    drawTree(world, nightT);
-    for (const pk of world.state.pickups) {
-      ctx.fillStyle = '#FFD166';
-      ctx.beginPath();
-      ctx.arc(pk.x, pk.y, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#FFF6DC';
-      ctx.font = `${MIN_TEXT}px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.fillText('Resin', pk.x, pk.y + 22);
-      ctx.textAlign = 'left';
-    }
-    drawPlayer(world);
-    for (const w of world.state.wisps) drawWisp(w);
-    drawNight(world, nightT);
-    drawFloats(world);
-    drawHUD(world);
-    drawInventory(world);
+  // Toasts last, on top of everything: a "+1 Kayu" must never hide
+  // behind the phase banner when both are up at once.
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 14px system-ui, sans-serif';
+  state.toasts.forEach((toast, i) => {
+    const alpha = toast.t > toast.life - 0.5 ? (toast.life - toast.t) / 0.5 : 1;
+    const y = 74 + i * 24;
+    ctx.fillStyle = `rgba(43, 28, 16, ${0.88 * alpha})`;
+    const w = ctx.measureText(toast.text).width + 24;
+    roundedRect(ctx, VIEW.width / 2 - w / 2, y - 11, w, 22, 11);
+    ctx.fill();
+    ctx.fillStyle = `rgba(255, 233, 168, ${alpha})`;
+    ctx.fillText(toast.text, VIEW.width / 2, y + 1);
+  });
+}
 
-    if (screen === SCREEN_TITLE) {
-      drawPanel('LUMENBARK', [
-        'Kamu Rook, penjaga terakhir pohon cahaya raksasa.',
-        'Siang: tebang Kayu Mati, kumpulkan Resin dan Jamur.',
-        'Bangun Obor (1) dan Pagar (2) sebelum gelap.',
-        'Malam: Shadewisp merayap dari kegelapan — usir dengan cahaya.',
-        'Jaga Cahaya Pohon tetap menyala sampai fajar ketiga.',
-      ], 'Tekan Spasi untuk mulai  ·  Skor terbaik: Malam ' + best);
-    } else if (screen === SCREEN_PAUSED) {
-      drawPanel('Jeda', ['Permainan dijeda.', 'P / Esc untuk lanjut.'], 'Tekan P untuk lanjut');
-    } else if (screen === SCREEN_OVER) {
-      drawPanel(world.state.win ? 'FAJAR MENANG' : 'CAHAYA PADAM', [
-        world.state.overReason,
-        `Malam tercapai: ${world.state.night}  ·  Shadewisp diusir: ${world.state.banished}`,
-        `Dikumpulkan: ${world.state.gathered}  ·  Dibangun: ${world.state.built}`,
-        `Skor: ${world.score()}`,
-      ], 'Tekan Spasi untuk main lagi');
-    }
+function drawSlotIcon(ctx, key, cx, cy) {
+  if (key === 'wood') {
+    ctx.fillStyle = '#8A5A33';
+    roundedRect(ctx, cx - 11, cy - 4, 22, 9, 4);
+    ctx.fill();
+    ctx.fillStyle = '#C89B6A';
+    circle(ctx, cx + 11, cy, 4);
+    ctx.fill();
+  } else if (key === 'resin') {
+    ctx.fillStyle = '#8CFFBE';
+    circle(ctx, cx - 5, cy + 2, 4);
+    ctx.fill();
+    circle(ctx, cx + 5, cy - 2, 4);
+    ctx.fill();
+    circle(ctx, cx, cy - 6, 3);
+    ctx.fill();
+  } else if (key === 'mushroom') {
+    ctx.fillStyle = '#E8DCC0';
+    ctx.fillRect(cx - 2, cy - 1, 4, 7);
+    ctx.fillStyle = '#D84A3A';
+    ctx.beginPath();
+    ctx.arc(cx, cy - 1, 7, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+  } else if (key === 'roast') {
+    ctx.fillStyle = '#B06A2E';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 1, 9, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#D84A3A';
+    circle(ctx, cx - 3, cy - 2, 2);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = '#6B4A2F';
+    ctx.fillRect(cx - 1.5, cy - 4, 3, 12);
+    ctx.fillStyle = COLORS.torchFlame;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 12);
+    ctx.quadraticCurveTo(cx + 4, cy - 5, cx, cy - 3);
+    ctx.quadraticCurveTo(cx - 4, cy - 5, cx, cy - 12);
+    ctx.fill();
+  }
+}
+
+function overlay(ctx, title, lines, hint) {
+  ctx.fillStyle = 'rgba(10, 12, 26, 0.72)';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFE9A8';
+  ctx.font = 'bold 52px system-ui, sans-serif';
+  ctx.fillText(title, VIEW.width / 2, 150);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '16px system-ui, sans-serif';
+  lines.forEach((line, i) => {
+    ctx.fillText(line, VIEW.width / 2, 210 + i * 26);
+  });
+  ctx.fillStyle = '#FFC95E';
+  ctx.font = 'bold 18px system-ui, sans-serif';
+  ctx.fillText(hint, VIEW.width / 2, 210 + lines.length * 26 + 30);
+}
+
+export function draw(state, ctx) {
+  const dark = darknessOf(state);
+  drawGround(ctx, state, dark);
+  drawNodes(ctx, state, dark);
+  drawFences(ctx, state, dark);
+  drawCampfire(ctx, state, dark);
+  for (const torch of state.torches) {
+    drawTorch(ctx, torch.x, torch.y, torch.burn, dark);
+  }
+  drawTree(ctx, state, dark);
+  drawWisps(ctx, state);
+  drawPlayer(ctx, state, dark);
+  drawNight(ctx, state, dark);
+
+  if (state.status === 'title') {
+    overlay(ctx, 'LUMENBARK', [
+      'Penjaga Cahaya Terakhir',
+      '',
+      'Siang: kumpulkan Kayu, Resin, dan Jamur. Buat Obor dan Pagar.',
+      'Masak Jamur di Api Unggun. Malam: Shadewisp datang memadamkan cahaya.',
+      'Ayunkan lentera dengan klik mouse. Bertahanlah 3 malam.',
+      '',
+      'WASD gerak · E kumpul · 1 Obor (3 Kayu + 2 Resin) · 2 Pagar (4 Kayu)',
+      'F masak di api · 3 makan Jamur · 4 makan Panggang · Klik ayun lentera',
+    ], 'Tekan Enter untuk mulai');
+    return;
   }
 
-  return { draw };
+  drawHud(ctx, state);
+
+  // Floaters last, on top of the night sheet and the phase banner:
+  // a "Terusir!" over a wisp must stay readable at night and never
+  // hide behind the banner strip.
+  drawFloaters(ctx, state);
+
+  if (state.status === 'win') {
+    overlay(ctx, 'HUTAN SELAMAT!', [
+      `Rook menjaga cahaya Lumenbark melewati ${NIGHTS_TO_WIN} malam.`,
+      `Dikumpulkan: ${state.stats.gathered} · Dibangun: ${state.stats.built} · Shadewisp diusir: ${state.stats.banished}`,
+    ], 'Tekan R untuk bermain lagi');
+  } else if (state.status === 'lose') {
+    const reason =
+      state.loseReason === 'light'
+        ? 'Cahaya Lumenbark padam — hutan jadi gelap.'
+        : 'Rook tumbang — Shadewisp menang.';
+    overlay(ctx, 'GAME OVER', [
+      reason,
+      `Bertahan sampai Hari ${state.day}, ${state.phase === 'day' ? 'Siang' : 'Malam'}.`,
+      `Dikumpulkan: ${state.stats.gathered} · Dibangun: ${state.stats.built} · Shadewisp diusir: ${state.stats.banished}`,
+    ], 'Tekan R untuk coba lagi');
+  }
 }

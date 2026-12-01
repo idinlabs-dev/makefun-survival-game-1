@@ -1,81 +1,100 @@
-// LUMENBARK — Penjaga Cahaya Terakhir. Every tuning number, colour and
-// palette constant. Logical field 1024x576; the renderer scales it to the
-// window. One full day/night cycle is 105 s (60 s day, 45 s night) so the
-// day and night screenshots are quick to take.
+// LUMENBARK — Penjaga Cahaya Terakhir.
+// Every number that tunes the game lives here, in one place, so a balance
+// change never means hunting through the update code.
 
-export const FIELD = { width: 1024, height: 576 };
-export const STEP = 1 / 60;
+export const VIEW = { width: 960, height: 540 };
 
-export const DAY_LEN = 60;
-export const NIGHT_LEN = 45;
-export const CYCLE_LEN = DAY_LEN + NIGHT_LEN;
-export const WIN_NIGHT = 3; // survive the dawn of night 3 to win
+// A full day is 60 s of gathering light, a full night 45 s of wisps.
+// Three nights and the forest is safe again.
+export const DAY_LENGTH = 60;
+export const NIGHT_LENGTH = 45;
+export const NIGHTS_TO_WIN = 3;
 
-/** Serif stack only — no webfonts, ever. */
-export const FONT = 'Georgia, "Palatino Linotype", Palatino, "Times New Roman", serif';
-/** Smallest text anywhere on canvas (never below 15.5 px). */
-export const MIN_TEXT = 16;
-
-export const PALETTE = {
-  // Day
-  skyDay: '#F2C879',
-  skyDayTop: '#F7DE9E',
-  groundDay: '#A67C52',
-  groundDayDark: '#8F6A44',
-  grassDay: '#7A9B6D',
-  grassDayDark: '#5F7F55',
-  // Night
-  skyNight: '#1B2A4A',
-  skyNightTop: '#0E1830',
-  groundNight: '#4A3A5E',
-  groundNightDark: '#3A2C4C',
-  fogNight: '#3D2C5A',
-  // Light
-  torchLight: '#FF9F1C',
-  torchCore: '#FFD166',
-  treeGlow: '#FFE9A8',
-  // UI
-  woodDark: '#3A2A1A',
-  woodPanel: '#5C4326',
-  panel: 'rgba(46, 32, 18, 0.92)',
-  panelEdge: '#C9A227',
-  cream: '#FFF6DC',
-  ink: '#2C221E',
-  healthGreen: '#4CAF50',
-  healthRed: '#E63946',
-  hungerYellow: '#FFC300',
-  wispEye: '#FFFFFF',
-  wispBody: '#2A2140',
-};
-
-export const TREE = { x: 512, y: 300, trunkW: 46, crownR: 120, lightMax: 100 };
-
-export const CAMPFIRE = { x: 512, y: 408, lightR: 140 };
-
+// The player, Rook, keeper of the last glowing tree.
 export const PLAYER = {
-  x: 512, y: 470, radius: 16, speed: 175,
-  healthMax: 100, hungerMax: 100,
-  swingRange: 96, swingArc: 1.5, swingCooldown: 0.55,
+  radius: 14,
+  speed: 155,
+  startX: 480,
+  startY: 410,
+  swingReach: 88,
+  swingCooldown: 0.7,
+  hurtCooldown: 1.0,
 };
 
-export const COSTS = {
-  torch: { wood: 3, resin: 2 },
-  fence: { wood: 4 },
+// The Lumenbark itself: the thing the whole game protects.
+export const TREE = { x: 480, y: 250, trunkRadius: 34, glowRadius: 120 };
+export const CAMPFIRE = { x: 480, y: 340, lightRadius: 115 };
+
+// Vital numbers. Hunger drains on its own; at zero it starts eating health.
+export const VITALS = {
+  healthMax: 100,
+  hungerMax: 100,
+  lightMax: 100,
+  hungerDrainDay: 0.55,
+  hungerDrainNight: 0.8,
+  starveHealthDrain: 2.5,
+  wispTouchDamage: 12,
+  wispTreeDamage: 6,
+  mushroomFood: 15,
+  roastFood: 40,
 };
 
-export const ITEMS = {
-  wood: { name: 'Kayu', short: 'Kayu', color: '#8B5A2B', icon: '🪵' },
-  resin: { name: 'Resin', short: 'Resin', color: '#FFD166', icon: '✦' },
-  mushroom: { name: 'Jamur', short: 'Jamur', color: '#E76F51', icon: '🍄' },
-  torch: { name: 'Obor', short: 'Obor', color: '#FF9F1C', icon: '🔥' },
-  roast: { name: 'Jamur Panggang', short: 'Panggang', color: '#C1662F', icon: '🍢' },
-};
-export const ITEM_ORDER = ['wood', 'resin', 'mushroom', 'torch', 'roast'];
-
-export const WISP = {
-  radius: 15, touchDamage: 8, treeDamage: 6,
-  baseSpeed: 26, lateSpeed: 52, repelledSpeed: 14,
+// What a node gives, and how many hits it takes before it is gone.
+export const NODES = {
+  log: { hits: 3, yield: 1, label: 'Kayu', count: 10 },
+  resin: { hits: 2, yield: 1, label: 'Resin', count: 6 },
+  mushroom: { hits: 1, yield: 1, label: 'Jamur', count: 8 },
 };
 
-/** Demo values the title screen shows (seeded demo data). */
-export const TITLE_BEST = 2; // best: survived to night 2
+// Crafting recipes. An obor is a circle of safe light; a pagar is a wall
+// the wisps chew on instead of the tree.
+export const RECIPES = {
+  torch: { wood: 3, resin: 2, lightRadius: 130, burnSeconds: 40 },
+  fence: { wood: 4, hp: 30 },
+};
+
+// Shadewisps: how many come, how fast, how they grow each night.
+export const WISPS = {
+  basePerNight: 3,
+  extraPerNight: 2,
+  speedMin: 34,
+  speedMax: 56,
+  nightSpeedBonus: 6,
+  spawnInterval: 3.2,
+  spawnIntervalMin: 1.4,
+  touchRadius: 26,
+  treeTouchRadius: 46,
+};
+
+// Warm day, cold night. The palette is the mood of the whole game.
+export const COLORS = {
+  daySky: '#F2C879',
+  dayGround: '#A67C52',
+  dayGroundDark: '#96683F',
+  dayLeaf: '#7A9B6D',
+  dayLeafDark: '#5F7F55',
+  nightSky: '#1B2A4A',
+  nightGround: '#232B3D',
+  nightFog: '#3D2C5A',
+  torchFlame: '#FF9F1C',
+  torchGlow: '#FFC95E',
+  wispBody: '#241F33',
+  wispEye: '#FFFFFF',
+  treeGlow: '#FFE9A8',
+  treeBark: '#6B4A2F',
+  treeLeaf: '#8FBF7A',
+  cloak: '#4A7C59',
+  cloakDark: '#35593F',
+  hudPanel: 'rgba(43, 28, 16, 0.88)',
+  hudEdge: '#C9A227',
+};
+
+// Inventory slots, in the order the HUD shows them.
+export const SLOTS = ['wood', 'resin', 'mushroom', 'roast', 'torch'];
+export const SLOT_LABELS = {
+  wood: 'Kayu',
+  resin: 'Resin',
+  mushroom: 'Jamur',
+  roast: 'Panggang',
+  torch: 'Obor',
+};

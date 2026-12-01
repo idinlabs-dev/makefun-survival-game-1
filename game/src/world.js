@@ -1,508 +1,514 @@
-// LUMENBARK world: the simulation. No drawing, no input — the step function
-// takes a plain input snapshot, so the screenshot stager can drive it with a
-// fixed autopilot and get the same frame every time.
+// LUMENBARK — the world simulation.
+//
+// Pure logic, no DOM, no canvas: createWorld builds a state, updateWorld
+// steps it. That split is deliberate — the same code runs in the browser
+// and in a headless play-test, and the render code never touches rules.
+
 import {
-  CAMPFIRE, COSTS, CYCLE_LEN, DAY_LEN, ITEMS, NIGHT_LEN, PLAYER,
-  TREE, WIN_NIGHT, WISP,
+  VIEW,
+  DAY_LENGTH,
+  NIGHT_LENGTH,
+  NIGHTS_TO_WIN,
+  PLAYER,
+  TREE,
+  CAMPFIRE,
+  VITALS,
+  NODES,
+  RECIPES,
+  WISPS,
 } from './config.js';
-import { randomInt, randomRange } from './random.js';
+import { makeRng } from './random.js';
 
-export const EVENT_CHOP = 'chop';
-export const EVENT_GATHER = 'gather';
-export const EVENT_BUILD = 'build';
-export const EVENT_COOK = 'cook';
-export const EVENT_EAT = 'eat';
-export const EVENT_SWING = 'swing';
-export const EVENT_BANISH = 'banish';
-export const EVENT_HIT = 'hit';
-export const EVENT_TREE_HIT = 'treehit';
-export const EVENT_DAWN = 'dawn';
-export const EVENT_OVER = 'over';
-export const EVENT_WIN = 'win';
-
-const INTERACT_R = 78;
-const CHOP_HITS = 3;
-const WOOD_PER_TREE = 2;
-const HUNGER_DRAIN = 100 / 300; // 100 hunger over 300 s
-const STARVE_DPS = 2;
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
 
 function dist(ax, ay, bx, by) {
   return Math.hypot(ax - bx, ay - by);
 }
 
-/** Scatter the gather nodes for a fresh run, clear of the tree and campfire. */
-function scatterNodes(random) {
-  const nodes = [];
-  const clearOf = (x, y) => dist(x, y, TREE.x, TREE.y) > 170 && dist(x, y, CAMPFIRE.x, CAMPFIRE.y) > 90;
-  let guard = 0;
-  while (nodes.filter((n) => n.kind === 'dead').length < 6 && guard < 400) {
-    guard += 1;
-    const x = randomRange(random, 90, 934);
-    const y = randomRange(random, 130, 520);
-    if (clearOf(x, y)) nodes.push({ kind: 'dead', x, y, hits: CHOP_HITS, sway: random() * Math.PI * 2 });
-  }
-  guard = 0;
-  while (nodes.filter((n) => n.kind === 'resin').length < 4 && guard < 400) {
-    guard += 1;
-    const x = randomRange(random, 90, 934);
-    const y = randomRange(random, 130, 520);
-    if (clearOf(x, y) && nodes.every((n) => dist(n.x, n.y, x, y) > 90)) {
-      nodes.push({ kind: 'resin', x, y, amount: 3, regrow: 0, sway: random() * Math.PI * 2 });
-    }
-  }
-  guard = 0;
-  while (nodes.filter((n) => n.kind === 'mushroom').length < 8 && guard < 400) {
-    guard += 1;
-    const x = randomRange(random, 90, 934);
-    const y = randomRange(random, 130, 520);
-    if (clearOf(x, y) && nodes.every((n) => dist(n.x, n.y, x, y) > 60)) {
-      nodes.push({ kind: 'mushroom', x, y });
-    }
-  }
-  return nodes;
-}
-
-export function createWorld(random) {
+// A fresh world. The seed decides where every node and background tree
+// stands, so the same seed is the same forest every time.
+export function createWorld(seed) {
+  const rng = makeRng(seed);
   const state = {
-    random,
+    seed,
+    rng,
+    status: 'title',
+    loseReason: null,
+    day: 1,
+    phase: 'day',
+    phaseT: 0,
+    time: 0,
+    health: VITALS.healthMax,
+    hunger: VITALS.hungerMax,
+    treeLight: VITALS.lightMax,
     player: {
-      x: PLAYER.x, y: PLAYER.y, health: PLAYER.healthMax, hunger: 80,
-      face: -Math.PI / 2, swing: 0, swingCd: 0, invuln: 0, moving: false,
-      chopTarget: null, chopAnim: 0,
+      x: PLAYER.startX,
+      y: PLAYER.startY,
+      face: -Math.PI / 2,
+      swingT: 0,
+      swingAngle: 0,
+      hurtT: 0,
     },
-    inv: { wood: 2, resin: 1, mushroom: 1, torch: 0, roast: 0 },
-    treeLight: TREE.lightMax,
-    cycleT: 8, // start mid-morning: light is up, nodes are in reach
-    totalT: 8,
-    night: 1,
+    inv: { wood: 0, resin: 0, mushroom: 0, roast: 0, torch: 0 },
     nodes: [],
-    fences: [],
     torches: [],
-    campfireFuel: 90,
+    fences: [],
     wisps: [],
-    pickups: [],
-    floats: [],
-    toast: null,
-    spawnedThisNight: 0,
-    spawnTimer: 0,
-    banished: 0,
-    gathered: 0,
-    built: 0,
-    over: false,
-    win: false,
-    overReason: '',
-    events: [],
+    toasts: [],
+    floaters: [],
+    wispsToSpawn: 0,
+    spawnT: 0,
+    banishedThisNight: 0,
+    stats: { gathered: 0, built: 0, banished: 0, cooked: 0, eaten: 0 },
+    banner: '',
+    bannerT: 0,
+    groundDots: [],
+    deadTrees: [],
   };
 
-  function reset() {
-    state.player = {
-      x: PLAYER.x, y: PLAYER.y, health: PLAYER.healthMax, hunger: 80,
-      face: -Math.PI / 2, swing: 0, swingCd: 0, invuln: 0, moving: false,
-      chopTarget: null, chopAnim: 0,
-    };
-    state.inv = { wood: 2, resin: 1, mushroom: 1, torch: 0, roast: 0 };
-    state.treeLight = TREE.lightMax;
-    state.cycleT = 8;
-    state.totalT = 8;
-    state.night = 1;
-    state.nodes = scatterNodes(state.random);
-    state.fences = [];
-    state.torches = [];
-    state.campfireFuel = 90;
-    state.wisps = [];
-    state.pickups = [];
-    state.floats = [];
-    state.toast = null;
-    state.spawnedThisNight = 0;
-    state.spawnTimer = 3;
-    state.banished = 0;
-    state.gathered = 0;
-    state.built = 0;
-    state.over = false;
-    state.win = false;
-    state.overReason = '';
-    state.events = [];
-  }
-
-  function isNight() {
-    return state.cycleT >= DAY_LEN;
-  }
-
-  function nightProgress() {
-    return isNight() ? (state.cycleT - DAY_LEN) / NIGHT_LEN : 0;
-  }
-
-  function addFloat(x, y, text, color) {
-    state.floats.push({ x, y, text, color: color || '#FFF6DC', life: 1.4 });
-  }
-
-  function setToast(text, sub, life) {
-    state.toast = { text, sub: sub || '', life: life || 2.6 };
-  }
-
-  function nearestNode(kind) {
-    let best = null; let bd = INTERACT_R;
-    for (const n of state.nodes) {
-      if (kind && n.kind !== kind) continue;
-      if (n.kind === 'resin' && n.amount <= 0) continue;
-      const d = dist(state.player.x, state.player.y, n.x, n.y);
-      if (d < bd) { bd = d; best = n; }
-    }
-    return best;
-  }
-
-  function interact() {
-    const p = state.player;
-    // Feed the campfire first: standing by it, wood becomes light.
-    if (dist(p.x, p.y, CAMPFIRE.x, CAMPFIRE.y) < 70 && state.inv.wood > 0) {
-      state.inv.wood -= 1;
-      state.campfireFuel = Math.min(150, state.campfireFuel + 25);
-      addFloat(CAMPFIRE.x, CAMPFIRE.y - 30, '+25 Api Unggun', '#FF9F1C');
-      state.events.push(EVENT_BUILD);
-      return;
-    }
-    const node = nearestNode();
-    if (!node) return;
-    if (node.kind === 'dead') {
-      node.hits -= 1;
-      p.chopTarget = node;
-      p.chopAnim = 0.3;
-      p.face = Math.atan2(node.y - p.y, node.x - p.x);
-      state.events.push(EVENT_CHOP);
-      if (node.hits <= 0) {
-        state.inv.wood += WOOD_PER_TREE;
-        state.gathered += WOOD_PER_TREE;
-        addFloat(node.x, node.y - 40, `+${WOOD_PER_TREE} Kayu`, '#FFD166');
-        state.nodes = state.nodes.filter((n) => n !== node);
-        p.chopTarget = null;
-        state.events.push(EVENT_GATHER);
+  // Scatter the gatherable nodes, keeping the clearing around the
+  // Lumenbark itself open so the fight for the tree reads clearly.
+  const kinds = ['log', 'resin', 'mushroom'];
+  for (const kind of kinds) {
+    for (let i = 0; i < NODES[kind].count; i++) {
+      let x = 0;
+      let y = 0;
+      for (let tries = 0; tries < 40; tries++) {
+        x = rng.range(50, VIEW.width - 50);
+        y = rng.range(100, VIEW.height - 30);
+        const clearOfTree = dist(x, y, TREE.x, TREE.y) > 130;
+        const clearOfFire = dist(x, y, CAMPFIRE.x, CAMPFIRE.y) > 70;
+        const clearOfStart =
+          dist(x, y, PLAYER.startX, PLAYER.startY) > 60;
+        if (clearOfTree && clearOfFire && clearOfStart) break;
       }
-      return;
-    }
-    if (node.kind === 'resin') {
-      node.amount -= 1;
-      node.regrow = 25;
-      state.inv.resin += 1;
-      state.gathered += 1;
-      addFloat(node.x, node.y - 40, '+1 Resin', '#FFD166');
-      state.events.push(EVENT_GATHER);
-      return;
-    }
-    if (node.kind === 'mushroom') {
-      state.inv.mushroom += 1;
-      state.gathered += 1;
-      addFloat(node.x, node.y - 24, '+1 Jamur', '#E76F51');
-      state.nodes = state.nodes.filter((n) => n !== node);
-      state.events.push(EVENT_GATHER);
+      state.nodes.push({ kind, x, y, hits: NODES[kind].hits });
     }
   }
 
-  function buildTorch() {
-    const p = state.player;
-    if (state.inv.wood < COSTS.torch.wood || state.inv.resin < COSTS.torch.resin) {
-      setToast('Butuh 3 Kayu + 2 Resin untuk Obor', '', 1.8);
-      return;
-    }
-    state.inv.wood -= COSTS.torch.wood;
-    state.inv.resin -= COSTS.torch.resin;
-    state.inv.torch += 1;
-    state.built += 1;
-    // Further out than a fence (36) so the two never stack on one spot.
-    const tx = p.x + Math.cos(p.face) * 54;
-    const ty = p.y + Math.sin(p.face) * 54;
-    state.torches.push({ x: tx, y: ty, fuel: 75 });
-    addFloat(tx, ty - 34, '+1 Obor Dibangun', '#FF9F1C');
-    setToast('+1 Obor Dibangun', 'Cahaya mengusir Shadewisp', 2.4);
-    state.events.push(EVENT_BUILD);
-  }
-
-  function buildFence() {
-    const p = state.player;
-    if (state.inv.wood < COSTS.fence.wood) {
-      setToast('Butuh 4 Kayu untuk Pagar Kayu', '', 1.8);
-      return;
-    }
-    state.inv.wood -= COSTS.fence.wood;
-    state.built += 1;
-    const fx = p.x + Math.cos(p.face) * 36;
-    const fy = p.y + Math.sin(p.face) * 36;
-    state.fences.push({ x: fx, y: fy });
-    addFloat(fx, fy - 34, '+1 Pagar Dibangun', '#C9A227');
-    state.events.push(EVENT_BUILD);
-  }
-
-  function cook() {
-    const p = state.player;
-    if (dist(p.x, p.y, CAMPFIRE.x, CAMPFIRE.y) > 80) {
-      setToast('Masak Jamur hanya di dekat Api Unggun (F)', '', 1.8);
-      return;
-    }
-    if (state.inv.mushroom <= 0) {
-      setToast('Tidak ada Jamur untuk dimasak', '', 1.8);
-      return;
-    }
-    if (state.campfireFuel <= 0) {
-      setToast('Api Unggun padam — beri Kayu dengan E', '', 1.8);
-      return;
-    }
-    state.inv.mushroom -= 1;
-    state.inv.roast += 1;
-    addFloat(CAMPFIRE.x, CAMPFIRE.y - 30, '+1 Jamur Panggang', '#FF9F1C');
-    state.events.push(EVENT_COOK);
-  }
-
-  function eat() {
-    const p = state.player;
-    if (state.inv.roast > 0) {
-      state.inv.roast -= 1;
-      p.hunger = Math.min(PLAYER.hungerMax, p.hunger + 35);
-      addFloat(p.x, p.y - 34, '+35 Lapar', '#FFC300');
-      state.events.push(EVENT_EAT);
-      return;
-    }
-    if (state.inv.mushroom > 0) {
-      state.inv.mushroom -= 1;
-      p.hunger = Math.min(PLAYER.hungerMax, p.hunger + 15);
-      addFloat(p.x, p.y - 34, '+15 Lapar', '#FFC300');
-      state.events.push(EVENT_EAT);
-      return;
-    }
-    setToast('Tidak ada makanan — kumpulkan Jamur (E)', '', 1.8);
-  }
-
-  function swing() {
-    const p = state.player;
-    if (p.swingCd > 0 || state.over) return;
-    p.swing = 0.28;
-    p.swingCd = PLAYER.swingCooldown;
-    state.events.push(EVENT_SWING);
-    // Hit every wisp inside the swing arc.
-    let hitAny = false;
-    for (const w of state.wisps) {
-      const d = dist(p.x, p.y, w.x, w.y);
-      if (d > PLAYER.swingRange + WISP.radius) continue;
-      const ang = Math.atan2(w.y - p.y, w.x - p.x);
-      let diff = ang - p.face;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      if (Math.abs(diff) > PLAYER.swingArc) continue;
-      w.hp -= 1;
-      hitAny = true;
-      addFloat(w.x, w.y - 22, 'Terusir!', '#FFD166');
-      state.pickups.push({ kind: 'resin', x: w.x, y: w.y, vx: 0, vy: 0 });
-      state.events.push(EVENT_BANISH);
-      state.banished += 1;
-    }
-    if (hitAny) state.wisps = state.wisps.filter((w) => w.hp > 0);
-  }
-
-  function spawnWisp() {
-    const edge = randomInt(state.random, 4);
-    let x; let y;
-    if (edge === 0) { x = -20; y = randomRange(state.random, 120, 540); }
-    else if (edge === 1) { x = 1044; y = randomRange(state.random, 120, 540); }
-    else if (edge === 2) { x = randomRange(state.random, 60, 964); y = 100; }
-    else { x = randomRange(state.random, 60, 964); y = 560; }
-    state.wisps.push({
-      x, y, hp: 1, lightT: 0, wob: state.random() * Math.PI * 2,
-      target: state.random() < 0.45 ? 'player' : 'tree',
+  // Decoration, placed once so the ground never shifts between frames.
+  for (let i = 0; i < 90; i++) {
+    state.groundDots.push({
+      x: rng.range(10, VIEW.width - 10),
+      y: rng.range(80, VIEW.height - 10),
+      r: rng.range(1, 3.2),
+      shade: rng.next(),
     });
-    state.spawnedThisNight += 1;
+  }
+  for (let i = 0; i < 9; i++) {
+    const edge = rng.pick(['left', 'right', 'top']);
+    let x = 0;
+    let y = 0;
+    if (edge === 'left') {
+      x = rng.range(24, 90);
+      y = rng.range(110, VIEW.height - 40);
+    } else if (edge === 'right') {
+      x = rng.range(VIEW.width - 90, VIEW.width - 24);
+      y = rng.range(110, VIEW.height - 40);
+    } else {
+      x = rng.range(120, VIEW.width - 120);
+      y = rng.range(92, 140);
+    }
+    state.deadTrees.push({ x, y, r: rng.range(10, 18) });
   }
 
-  function lightAt(x, y) {
-    // 1 inside a light circle, 0 outside: torches + campfire (when lit).
-    let best = 0;
-    if (state.campfireFuel > 0) {
-      const d = dist(x, y, CAMPFIRE.x, CAMPFIRE.y);
-      if (d < CAMPFIRE.lightR) best = Math.max(best, 1 - d / CAMPFIRE.lightR);
-    }
-    for (const t of state.torches) {
-      const d = dist(x, y, t.x, t.y);
-      if (d < 110) best = Math.max(best, 1 - d / 110);
-    }
-    // The tree itself glows while it has light.
-    const dt = dist(x, y, TREE.x, TREE.y);
-    if (dt < TREE.crownR + 30) best = Math.max(best, (1 - dt / (TREE.crownR + 30)) * 0.7);
-    return best;
-  }
-
-  function step(dt, input) {
-    if (state.over) return;
-    state.events = [];
-    const p = state.player;
-
-    // --- clock ---
-    state.totalT += dt;
-    state.cycleT += dt;
-    if (state.cycleT >= CYCLE_LEN) {
-      state.cycleT -= CYCLE_LEN;
-      state.night += 1;
-      // Dawn: the surviving wisps dissolve into resin.
-      for (const w of state.wisps) state.pickups.push({ kind: 'resin', x: w.x, y: w.y });
-      state.wisps = [];
-      state.spawnedThisNight = 0;
-      state.spawnTimer = 3;
-      if (state.night > WIN_NIGHT) {
-        state.win = true;
-        state.over = true;
-        state.overReason = 'win';
-        setToast('FAJAR MENANG — Cahaya Lumenbark Bertahan!', 'Kamu menjaga pohon sampai pagi ketiga.', 5);
-        state.events.push(EVENT_WIN);
-        return;
-      }
-      setToast(`Fajar — Malam ${state.night - 1} Terlewati`, 'Shadewisp yang tersisa jadi Resin. Kumpulkan!', 3);
-      state.events.push(EVENT_DAWN);
-    }
-    const night = isNight();
-
-    // --- movement ---
-    let mx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-    let my = (input.down ? 1 : 0) - (input.up ? 1 : 0);
-    const len = Math.hypot(mx, my);
-    p.moving = len > 0;
-    if (len > 0) {
-      mx /= len; my /= len;
-      p.x += mx * PLAYER.speed * dt;
-      p.y += my * PLAYER.speed * dt;
-      p.face = Math.atan2(my, mx);
-    }
-    p.x = Math.max(24, Math.min(1000, p.x));
-    p.y = Math.max(108, Math.min(552, p.y));
-    if (p.swing > 0) p.swing -= dt;
-    if (p.swingCd > 0) p.swingCd -= dt;
-    if (p.invuln > 0) p.invuln -= dt;
-    if (p.chopAnim > 0) p.chopAnim -= dt;
-
-    // --- actions (edge-triggered by main.js) ---
-    if (input.interact) interact();
-    if (input.buildTorch) buildTorch();
-    if (input.buildFence) buildFence();
-    if (input.cook) cook();
-    if (input.eat) eat();
-    if (input.swing) swing();
-
-    // --- hunger / starvation ---
-    p.hunger = Math.max(0, p.hunger - HUNGER_DRAIN * dt);
-    if (p.hunger <= 0) {
-      p.health -= STARVE_DPS * dt;
-      if (Math.floor(state.totalT * 2) !== Math.floor((state.totalT - dt) * 2)) {
-        addFloat(p.x, p.y - 34, 'Kelaparan!', '#E63946');
-      }
-    }
-
-    // --- resin regrow ---
-    for (const n of state.nodes) {
-      if (n.kind === 'resin' && n.amount < 3 && n.regrow > 0) {
-        n.regrow -= dt;
-        if (n.regrow <= 0) n.amount = 3;
-      }
-    }
-
-    // --- torches burn down ---
-    for (const t of state.torches) t.fuel -= dt;
-    const deadTorches = state.torches.filter((t) => t.fuel <= 0);
-    if (deadTorches.length > 0) {
-      setToast('Satu Obor padam — bangun lagi (1)', '', 1.8);
-      state.torches = state.torches.filter((t) => t.fuel > 0);
-    }
-    if (state.campfireFuel > 0) state.campfireFuel -= dt;
-
-    // --- night: spawn + move wisps ---
-    if (night) {
-      const want = 2 + state.night * 2;
-      state.spawnTimer -= dt;
-      if (state.spawnedThisNight < want && state.spawnTimer <= 0) {
-        spawnWisp();
-        state.spawnTimer = Math.max(1.2, 5 - state.night * 0.6);
-      }
-      const speed = WISP.baseSpeed + (WISP.lateSpeed - WISP.baseSpeed) * nightProgress();
-      for (const w of state.wisps) {
-        const lit = lightAt(w.x, w.y);
-        const tx = w.target === 'player' ? p.x : TREE.x;
-        const ty = w.target === 'player' ? p.y : TREE.y;
-        let dx = tx - w.x; let dy = ty - w.y;
-        const d = Math.hypot(dx, dy) || 1;
-        dx /= d; dy /= d;
-        // Light repels: inside a circle they crawl away and burn.
-        if (lit > 0.25) {
-          w.lightT += dt;
-          const away = Math.atan2(w.y - ty, w.x - tx);
-          w.x += Math.cos(away) * WISP.repelledSpeed * dt;
-          w.y += Math.sin(away) * WISP.repelledSpeed * dt;
-          if (w.lightT > 2.5) {
-            w.hp = 0;
-            state.pickups.push({ kind: 'resin', x: w.x, y: w.y });
-            state.events.push(EVENT_BANISH);
-            state.banished += 1;
-          }
-        } else {
-          w.lightT = 0;
-          w.wob += dt * 3;
-          const wob = Math.sin(w.wob) * 0.35;
-          const ca = Math.cos(wob); const sa = Math.sin(wob);
-          w.x += (dx * ca - dy * sa) * speed * dt;
-          w.y += (dx * sa + dy * ca) * speed * dt;
-        }
-        // Touch the player.
-        if (p.invuln <= 0 && dist(w.x, w.y, p.x, p.y) < WISP.radius + PLAYER.radius - 4) {
-          p.health -= WISP.touchDamage;
-          p.invuln = 1.2;
-          w.hp = 0;
-          addFloat(p.x, p.y - 34, `-${WISP.touchDamage} Health`, '#E63946');
-          state.events.push(EVENT_HIT);
-        }
-        // Touch the tree.
-        if (dist(w.x, w.y, TREE.x, TREE.y) < WISP.radius + 34) {
-          state.treeLight = Math.max(0, state.treeLight - WISP.treeDamage);
-          w.hp = 0;
-          addFloat(TREE.x, TREE.y - 90, `-${WISP.treeDamage} Cahaya Pohon`, '#E63946');
-          state.events.push(EVENT_TREE_HIT);
-        }
-      }
-      state.wisps = state.wisps.filter((w) => w.hp > 0);
-    }
-
-    // --- pickups ---
-    for (const pk of state.pickups) {
-      if (dist(p.x, p.y, pk.x, pk.y) < 34) {
-        state.inv.resin += 1;
-        state.gathered += 1;
-        addFloat(pk.x, pk.y - 20, '+1 Resin', '#FFD166');
-        pk.taken = true;
-        state.events.push(EVENT_GATHER);
-      }
-    }
-    state.pickups = state.pickups.filter((pk) => !pk.taken);
-
-    // --- floats + toast ---
-    for (const f of state.floats) { f.life -= dt; f.y -= 22 * dt; }
-    state.floats = state.floats.filter((f) => f.life > 0);
-    if (state.toast) {
-      state.toast.life -= dt;
-      if (state.toast.life <= 0) state.toast = null;
-    }
-
-    // --- lose ---
-    if (p.health <= 0) {
-      p.health = 0;
-      state.over = true;
-      state.overReason = 'Rook tumbang — Shadewisp menang.';
-      state.events.push(EVENT_OVER);
-    } else if (state.treeLight <= 0) {
-      state.treeLight = 0;
-      state.over = true;
-      state.overReason = 'Cahaya Lumenbark padam — hutan jadi gelap.';
-      state.events.push(EVENT_OVER);
-    }
-  }
-
-  function score() {
-    return (state.night - 1) * 100 + state.banished * 10 + state.gathered * 5 + state.built * 15;
-  }
-
-  reset();
-  return { state, reset, step, isNight, nightProgress, score, lightAt };
+  return state;
 }
 
-export { ITEMS };
+function addToast(state, text) {
+  state.toasts.push({ text, t: 0, life: 2.2 });
+  if (state.toasts.length > 4) state.toasts.shift();
+}
+
+function addFloater(state, x, y, text) {
+  state.floaters.push({ x, y, text, t: 0, life: 1.1 });
+}
+
+function setBanner(state, text) {
+  state.banner = text;
+  state.bannerT = 3.2;
+}
+
+function nearestNode(state, range) {
+  const p = state.player;
+  let best = null;
+  let bestD = range;
+  for (const node of state.nodes) {
+    const d = dist(p.x, p.y, node.x, node.y);
+    if (d < bestD) {
+      bestD = d;
+      best = node;
+    }
+  }
+  return best;
+}
+
+// Light sources the wisps fear: the campfire and every burning torch.
+// The Lumenbark's own glow is deliberately NOT here: the tree's light
+// is the thing being defended, and if its glow were a wall no wisp
+// could ever get within treeTouchRadius (46) of the trunk — the tree
+// would be invulnerable and the night would have no threat at all.
+// (The glow stays in the night visuals in render.js; this list is
+// gameplay only.)
+function lightCircles(state) {
+  const circles = [
+    { x: CAMPFIRE.x, y: CAMPFIRE.y, r: CAMPFIRE.lightRadius },
+  ];
+  for (const torch of state.torches) {
+    if (torch.burn > 0) {
+      circles.push({ x: torch.x, y: torch.y, r: RECIPES.torch.lightRadius });
+    }
+  }
+  return circles;
+}
+
+function insideLight(state, x, y) {
+  for (const c of lightCircles(state)) {
+    if (dist(x, y, c.x, c.y) < c.r) return true;
+  }
+  return false;
+}
+
+function startNight(state) {
+  state.phase = 'night';
+  state.phaseT = 0;
+  state.banishedThisNight = 0;
+  state.wispsToSpawn =
+    WISPS.basePerNight + WISPS.extraPerNight * (state.day - 1);
+  state.spawnT = 1.2;
+  setBanner(state, `Malam ${state.day} — Bertahanlah sampai fajar!`);
+}
+
+function startDay(state) {
+  // Dawn: every wisp banished last night leaves a resin behind, and the
+  // ones still standing melt back into the dark.
+  if (state.banishedThisNight > 0) {
+    state.inv.resin += state.banishedThisNight;
+    addToast(
+      state,
+      `+${state.banishedThisNight} Resin dari Shadewisp yang kalah`,
+    );
+  }
+  state.wisps.length = 0;
+  state.day += 1;
+  state.phase = 'day';
+  state.phaseT = 0;
+  setBanner(state, `Pagi Hari ${state.day} — kumpulkan lagi sebelum gelap`);
+}
+
+function lose(state, reason) {
+  state.status = 'lose';
+  state.loseReason = reason;
+}
+
+function doGather(state) {
+  const node = nearestNode(state, 46);
+  if (!node) {
+    addToast(state, 'Tidak ada yang bisa dikumpulkan di sini');
+    return;
+  }
+  const kind = node.kind;
+  node.hits -= 1;
+  state.inv[kind === 'log' ? 'wood' : kind] += NODES[kind].yield;
+  state.stats.gathered += 1;
+  addFloater(state, node.x, node.y - 14, `+${NODES[kind].yield} ${NODES[kind].label}`);
+  if (node.hits <= 0) {
+    state.nodes.splice(state.nodes.indexOf(node), 1);
+  }
+}
+
+function doCraftTorch(state) {
+  const inv = state.inv;
+  if (inv.wood < RECIPES.torch.wood || inv.resin < RECIPES.torch.resin) {
+    addToast(state, 'Butuh 3 Kayu + 2 Resin untuk 1 Obor');
+    return;
+  }
+  inv.wood -= RECIPES.torch.wood;
+  inv.resin -= RECIPES.torch.resin;
+  inv.torch += 1;
+  state.torches.push({
+    x: state.player.x,
+    y: state.player.y + 6,
+    burn: RECIPES.torch.burnSeconds,
+  });
+  state.stats.built += 1;
+  addToast(state, '+1 Obor Dibangun');
+}
+
+function doBuildFence(state) {
+  const inv = state.inv;
+  if (inv.wood < RECIPES.fence.wood) {
+    addToast(state, 'Butuh 4 Kayu untuk 1 Pagar Kayu');
+    return;
+  }
+  inv.wood -= RECIPES.fence.wood;
+  state.fences.push({ x: state.player.x, y: state.player.y + 6, hp: RECIPES.fence.hp });
+  state.stats.built += 1;
+  addToast(state, '+1 Pagar Kayu Dibangun');
+}
+
+function doCook(state) {
+  const p = state.player;
+  if (dist(p.x, p.y, CAMPFIRE.x, CAMPFIRE.y) > 78) {
+    addToast(state, 'Masak hanya bisa di dekat Api Unggun');
+    return;
+  }
+  if (state.inv.mushroom < 1) {
+    addToast(state, 'Tidak ada Jamur untuk dimasak');
+    return;
+  }
+  state.inv.mushroom -= 1;
+  state.inv.roast += 1;
+  state.stats.cooked += 1;
+  addToast(state, 'Jamur Panggang +1 — lebih mengenyangkan');
+}
+
+function doEat(state, kind) {
+  const inv = state.inv;
+  const food = kind === 'roast' ? VITALS.roastFood : VITALS.mushroomFood;
+  const label = kind === 'roast' ? 'Jamur Panggang' : 'Jamur';
+  if (inv[kind] < 1) {
+    addToast(state, `Tidak ada ${label}`);
+    return;
+  }
+  if (state.hunger >= VITALS.hungerMax) {
+    addToast(state, 'Perut sudah kenyang');
+    return;
+  }
+  inv[kind] -= 1;
+  state.hunger = Math.min(VITALS.hungerMax, state.hunger + food);
+  state.stats.eaten += 1;
+  addToast(state, `Makan ${label} +${food} Hunger`);
+}
+
+function doSwing(state, input) {
+  const p = state.player;
+  if (p.swingT > 0) return;
+  p.swingT = PLAYER.swingCooldown;
+  p.swingAngle = Math.atan2(
+    (input.swingY ?? p.y - 40) - p.y,
+    (input.swingX ?? p.x) - p.x,
+  );
+  let banished = 0;
+  for (let i = state.wisps.length - 1; i >= 0; i--) {
+    const w = state.wisps[i];
+    if (dist(p.x, p.y, w.x, w.y) < PLAYER.swingReach) {
+      addFloater(state, w.x, w.y - 12, 'Terusir!');
+      state.wisps.splice(i, 1);
+      banished += 1;
+    }
+  }
+  if (banished > 0) {
+    state.stats.banished += banished;
+    state.banishedThisNight += banished;
+  }
+}
+
+function spawnWisp(state) {
+  const rng = state.rng;
+  const side = rng.pick(['left', 'right', 'top', 'bottom']);
+  let x = 0;
+  let y = 0;
+  if (side === 'left') {
+    x = 16;
+    y = rng.range(100, VIEW.height - 20);
+  } else if (side === 'right') {
+    x = VIEW.width - 16;
+    y = rng.range(100, VIEW.height - 20);
+  } else if (side === 'top') {
+    x = rng.range(40, VIEW.width - 40);
+    y = 84;
+  } else {
+    x = rng.range(40, VIEW.width - 40);
+    y = VIEW.height - 16;
+  }
+  const speed =
+    rng.range(WISPS.speedMin, WISPS.speedMax) +
+    WISPS.nightSpeedBonus * (state.day - 1);
+  state.wisps.push({
+    x,
+    y,
+    speed,
+    target: rng.chance(0.7) ? 'tree' : 'player',
+    attackCd: 0,
+    wobble: rng.range(0, Math.PI * 2),
+    wobbleSpeed: rng.range(1.2, 2.4),
+  });
+}
+
+function updateWisps(state, dt) {
+  const p = state.player;
+  for (const w of state.wisps) {
+    if (w.attackCd > 0) w.attackCd -= dt;
+    w.wobble += w.wobbleSpeed * dt;
+
+    const target =
+      w.target === 'tree'
+        ? { x: TREE.x, y: TREE.y }
+        : { x: p.x, y: p.y };
+    const dx = target.x - w.x;
+    const dy = target.y - w.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const nx = dx / d;
+    const ny = dy / d;
+    // A wobble sideways so they creep instead of marching in a line.
+    const px = -ny * Math.sin(w.wobble) * 0.45;
+    const py = nx * Math.sin(w.wobble) * 0.45;
+
+    const nextX = w.x + (nx + px) * w.speed * dt;
+    const nextY = w.y + (ny + py) * w.speed * dt;
+
+    // Light is a wall: a wisp that would step into a lit circle stops
+    // at its edge and paces around it instead.
+    if (insideLight(state, nextX, nextY) && !insideLight(state, w.x, w.y)) {
+      w.x += px * w.speed * dt;
+      w.y += py * w.speed * dt;
+    } else {
+      // A fence in the way gets chewed on instead of walked through.
+      let blocked = false;
+      for (const fence of state.fences) {
+        if (dist(nextX, nextY, fence.x, fence.y) < 24) {
+          fence.hp -= 6 * dt;
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        w.x = nextX;
+        w.y = nextY;
+      }
+    }
+    w.x = clamp(w.x, 8, VIEW.width - 8);
+    w.y = clamp(w.y, 76, VIEW.height - 8);
+
+    // Reaching the tree drains its light; reaching Rook hurts Rook.
+    if (dist(w.x, w.y, TREE.x, TREE.y) < WISPS.treeTouchRadius && w.attackCd <= 0) {
+      state.treeLight = Math.max(0, state.treeLight - VITALS.wispTreeDamage);
+      w.attackCd = 1.5;
+      const push = 34;
+      w.x += ((w.x - TREE.x) / (dist(w.x, w.y, TREE.x, TREE.y) || 1)) * push;
+      w.y += ((w.y - TREE.y) / (dist(w.x, w.y, TREE.x, TREE.y) || 1)) * push;
+      addFloater(state, TREE.x, TREE.y - 70, `-${VITALS.wispTreeDamage} Cahaya`);
+    }
+    if (dist(w.x, w.y, p.x, p.y) < WISPS.touchRadius && p.hurtT <= 0 && w.attackCd <= 0) {
+      state.health = Math.max(0, state.health - VITALS.wispTouchDamage);
+      p.hurtT = PLAYER.hurtCooldown;
+      w.attackCd = 1.2;
+      const push = 40;
+      w.x += ((w.x - p.x) / (dist(w.x, w.y, p.x, p.y) || 1)) * push;
+      w.y += ((w.y - p.y) / (dist(w.x, w.y, p.x, p.y) || 1)) * push;
+      addFloater(state, p.x, p.y - 24, `-${VITALS.wispTouchDamage} Health`);
+    }
+  }
+  state.fences = state.fences.filter((f) => f.hp > 0);
+}
+
+// One step of the game. `input` is a plain object the caller builds each
+// frame: { moveX, moveY, gather, craftTorch, buildFence, cook,
+// eatMushroom, eatRoast, swing, swingX, swingY, start, restart }.
+// The pressed flags are edges — the caller clears them after the step.
+export function updateWorld(state, input, dt) {
+  if (state.status === 'title') {
+    if (input.start) {
+      state.status = 'play';
+      setBanner(state, 'Hari 1 — kumpulkan Kayu, Resin, dan Jamur');
+    }
+    return;
+  }
+  if (state.status === 'win' || state.status === 'lose') {
+    if (input.restart) {
+      const fresh = createWorld(state.seed);
+      Object.keys(state).forEach((k) => delete state[k]);
+      Object.assign(state, fresh);
+      state.status = 'play';
+      setBanner(state, 'Hari 1 — kumpulkan Kayu, Resin, dan Jamur');
+    }
+    return;
+  }
+
+  const p = state.player;
+  state.time += dt;
+  state.phaseT += dt;
+  if (p.swingT > 0) p.swingT -= dt;
+  if (p.hurtT > 0) p.hurtT -= dt;
+  if (state.bannerT > 0) state.bannerT -= dt;
+
+  // Day turns to night, night turns to morning — or to victory.
+  if (state.phase === 'day' && state.phaseT >= DAY_LENGTH) {
+    startNight(state);
+  } else if (state.phase === 'night' && state.phaseT >= NIGHT_LENGTH) {
+    if (state.day >= NIGHTS_TO_WIN) {
+      state.status = 'win';
+      return;
+    }
+    startDay(state);
+  }
+
+  // Hunger drains on its own; an empty stomach starts eating health.
+  const drain =
+    state.phase === 'day' ? VITALS.hungerDrainDay : VITALS.hungerDrainNight;
+  state.hunger = Math.max(0, state.hunger - drain * dt);
+  if (state.hunger <= 0) {
+    state.health = Math.max(0, state.health - VITALS.starveHealthDrain * dt);
+  }
+
+  // Movement, with the trunk of the Lumenbark as a solid obstacle.
+  // The axes are tested separately so Rook slides along the trunk
+  // instead of getting pinned whenever the straight line to a wisp
+  // crosses the trunk circle.
+  const mx = input.moveX || 0;
+  const my = input.moveY || 0;
+  const mag = Math.hypot(mx, my);
+  if (mag > 0.01) {
+    const nx = p.x + (mx / mag) * PLAYER.speed * dt;
+    const ny = p.y + (my / mag) * PLAYER.speed * dt;
+    p.face = Math.atan2(my, mx);
+    const pushedX = clamp(nx, 20, VIEW.width - 20);
+    const pushedY = clamp(ny, 76, VIEW.height - 16);
+    if (dist(pushedX, p.y, TREE.x, TREE.y) > TREE.trunkRadius + PLAYER.radius) {
+      p.x = pushedX;
+    }
+    if (dist(p.x, pushedY, TREE.x, TREE.y) > TREE.trunkRadius + PLAYER.radius) {
+      p.y = pushedY;
+    }
+  }
+
+  // One-shot actions.
+  if (input.gather) doGather(state);
+  if (input.craftTorch) doCraftTorch(state);
+  if (input.buildFence) doBuildFence(state);
+  if (input.cook) doCook(state);
+  if (input.eatMushroom) doEat(state, 'mushroom');
+  if (input.eatRoast) doEat(state, 'roast');
+  if (input.swing) doSwing(state, input);
+
+  // Torches burn down and go out.
+  for (const torch of state.torches) torch.burn -= dt;
+  state.torches = state.torches.filter((t) => t.burn > 0);
+
+  // Night spawns its wisps on a timer.
+  if (state.phase === 'night' && state.wispsToSpawn > 0) {
+    state.spawnT -= dt;
+    if (state.spawnT <= 0) {
+      spawnWisp(state);
+      state.wispsToSpawn -= 1;
+      const interval = Math.max(
+        WISPS.spawnIntervalMin,
+        WISPS.spawnInterval - 0.3 * (state.day - 1),
+      );
+      state.spawnT = interval;
+    }
+  }
+  updateWisps(state, dt);
+
+  // Toasts and floaters age out.
+  for (const toast of state.toasts) toast.t += dt;
+  state.toasts = state.toasts.filter((t) => t.t < t.life);
+  for (const floater of state.floaters) floater.t += dt;
+  state.floaters = state.floaters.filter((f) => f.t < f.life);
+
+  if (state.health <= 0) lose(state, 'health');
+  else if (state.treeLight <= 0) lose(state, 'light');
+}
